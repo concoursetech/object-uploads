@@ -1,0 +1,52 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "object-uploads"
+version = "0.1.0"
+description = "Signed uploads straight to object storage, checked on the server"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["s3", "upload", "presigned", "object-storage"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+# 1.35.2 is the first release whose PutObject takes IfNoneMatch.
+s3 = ["boto3>=1.35.2"]
+
+[dependency-groups]
+dev = [
+  "boto3==1.45.11",
+  "mypy==2.5.0",
+  "mypy-boto3-s3==1.45.0",
+  "pytest==9.2.0",
+]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/object_uploads"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["boto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error"]

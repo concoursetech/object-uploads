@@ -1,0 +1,398 @@
+{
+  "version": 1,
+  "format": [
+    "Each case runs alone, with its steps in order. A failed step fails the case.",
+    "Before a case the runner makes a fresh prefix, conformance/<random uuid>/, and an Uploads over the store under test with that prefix and the options below. After the case it deletes each key that had an upload link, and no other: the other keys may belong to someone else.",
+    "'keys' maps a name to a suffix. $keys.<name> is the case's prefix followed by that suffix.",
+    "'each' runs the case once per entry, with a fresh prefix each time. $each.<field> is the entry's field, which can itself be a reference.",
+    "'save' keeps a step's result. A string that starts with $ is a reference: $keys, $each, $files.<name>.bytes (a size) or a saved name, then fields by dot. Field names are camelCase here; Python reads them in snake_case. Header names are never changed.",
+    "A content value is an object with only the fields {file: name} or {file: name, first: n}. A file is {text}, {base64}, {repeat, count} or {parts: [files]}. Content is what 'body' and 'data' hold.",
+    "'store.*' and 'uploads.*' steps call the method of that name with the other fields as its arguments. Null is passed on as null or None, and for an optional argument it means not given. 'uploads.create' replaces the Uploads in use, with its 'options' laid over the options below.",
+    "'send' makes one HTTP request with no redirects: 'link' is a presignPut or requestUpload result, or a URL to GET. 'headers' are laid over the link's own, and null leaves one out. Its result is {outcome, headers, body}: outcome is 'ok' for status 200 to 299, 'refused' for 400 to 499 and 'failed' for the rest. Header names in the result are lower case.",
+    "'fault' makes one later store call made by uploads go wrong: the call-th call to 'method', counted from this step. Kind 'error' raises the language's plain error with a message that holds the prefix. Kind 'short' drops the last byte of the data read. 'store.*' steps never fault.",
+    "'wait' sleeps for 'seconds', or moves the clock of a store that lets a test set it. 'differ' passes when no two of its 'values' are equal.",
+    "'expect' is compared with the result: an object may have more fields than expected, a list may not have more entries, and null means null or None. 'error' is the code of the UploadError the step must raise. A step with neither only has to succeed.",
+    "For every UploadError the runner also checks that its text form and its message hold neither the prefix nor the URL of any link the case made, and that it carries no other error."
+  ],
+  "options": {
+    "types": [
+      "image/jpeg", "image/png", "image/gif", "image/webp", "application/pdf", "text/plain", "text/csv",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    ],
+    "maxBytes": 100000,
+    "expiresIn": 60
+  },
+  "files": {
+    "png": { "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC" },
+    "gif": { "base64": "R0lGODdhAQABAIEAAP8AAAAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==" },
+    "webp": { "base64": "UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAAAcQ/Y/+ByKi/wEA" },
+    "zip": { "base64": "UEsDBBQAAAAAAAAAIQBDvrfoAQAAAAEAAAAFAAAAYS50eHRhUEsBAhQDFAAAAAAAAAAhAEO+t+gBAAAAAQAAAAUAAAAAAAAAAAAAAIABAAAAAGEudHh0UEsFBgAAAAABAAEAMwAAACQAAAAAAA==" },
+    "jpegStart": { "base64": "/9j/4AAQSkZJRgABAQAAAQABAAD/2Q==" },
+    "pdfStart": { "text": "%PDF-1.7\n%%EOF\n" },
+    "riffNotWebp": { "text": "RIFF0000WAVEfmt " },
+    "textA": { "text": "first file, 20 bytes" },
+    "textB": { "text": "other file, 20 bytes" },
+    "csv": { "text": "id,name\n1,caf\u00e9\n" },
+    "latin1": { "base64": "Y2Fm6Q==" },
+    "nul": { "base64": "YQBi" },
+    "long": { "repeat": "abcdefghij", "count": 7000 },
+    "longThenNul": { "parts": [{ "repeat": "abcdefghij", "count": 7000 }, { "base64": "AA==" }] }
+  },
+  "cases": [
+    {
+      "name": "store: an upload link takes the file it was made for",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "image/png", "bytes": "$files.png.bytes", "expiresIn": 60, "save": "link",
+          "expect": { "method": "PUT", "headers": { "Content-Type": "image/png", "If-None-Match": "*" } } },
+        { "do": "store.head", "key": "$keys.a", "expect": null },
+        { "do": "send", "link": "$link", "body": { "file": "png" }, "expect": { "outcome": "ok" } },
+        { "do": "store.head", "key": "$keys.a", "expect": { "type": "image/png", "bytes": "$files.png.bytes" } },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 1000, "expect": { "type": "image/png", "bytes": "$files.png.bytes", "data": { "file": "png" } } }
+      ]
+    },
+    {
+      "name": "store: an upload link cannot replace a stored file",
+      "why": "Fails on a service that ignores If-None-Match. See docs/spec.md.",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "second" },
+        { "do": "send", "link": "$link", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "send", "link": "$link", "body": { "file": "textB" }, "expect": { "outcome": "refused" } },
+        { "do": "send", "link": "$second", "body": { "file": "textB" }, "expect": { "outcome": "refused" } },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 1000, "expect": { "data": { "file": "textA" } } }
+      ]
+    },
+    {
+      "name": "store: an upload link refuses another type, another length and a missing If-None-Match",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "headers": { "Content-Type": "text/html" }, "body": { "file": "textA" }, "expect": { "outcome": "refused" } },
+        { "do": "send", "link": "$link", "body": { "file": "textA", "first": 19 }, "expect": { "outcome": "refused" } },
+        { "do": "send", "link": "$link", "body": { "file": "png" }, "expect": { "outcome": "refused" } },
+        { "do": "send", "link": "$link", "headers": { "If-None-Match": null }, "body": { "file": "textA" }, "expect": { "outcome": "refused" } },
+        { "do": "store.head", "key": "$keys.a", "expect": null },
+        { "do": "send", "link": "$link", "body": { "file": "textA" }, "expect": { "outcome": "ok" } }
+      ]
+    },
+    {
+      "name": "store: a file sent with a Content-Encoding is refused",
+      "why": "A download would decode it, so the bytes that were checked would not be the ones a person gets.",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "headers": { "Content-Encoding": "gzip" }, "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "store.head", "key": "$keys.a", "error": "type_mismatch" },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 1000, "error": "type_mismatch" },
+        { "do": "uploads.check", "key": "$keys.a", "type": "text/plain", "bytes": 20, "error": "type_mismatch" },
+        { "do": "uploads.read", "key": "$keys.a", "error": "type_mismatch" }
+      ]
+    },
+    {
+      "name": "store: links stop working when they expire",
+      "keys": { "a": "a", "b": "b" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "store.presignPut", "key": "$keys.b", "type": "text/plain", "bytes": 20, "expiresIn": 1, "save": "put" },
+        { "do": "store.presignGet", "key": "$keys.a", "expiresIn": 1, "save": "get" },
+        { "do": "wait", "seconds": 6 },
+        { "do": "send", "link": "$put", "body": { "file": "textA" }, "expect": { "outcome": "refused" } },
+        { "do": "send", "link": "$get", "expect": { "outcome": "refused" } },
+        { "do": "store.head", "key": "$keys.b", "expect": null }
+      ]
+    },
+    {
+      "name": "store: read returns the first bytes and the full size",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": "$files.long.bytes", "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "body": { "file": "long" }, "expect": { "outcome": "ok" } },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 15, "expect": { "type": "text/plain", "bytes": "$files.long.bytes", "data": { "file": "long", "first": 15 } } },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": "$files.long.bytes", "expect": { "bytes": "$files.long.bytes", "data": { "file": "long" } } }
+      ]
+    },
+    {
+      "name": "store: a key with no file",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.head", "key": "$keys.a", "expect": null },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 10, "expect": null },
+        { "do": "store.delete", "key": "$keys.a" },
+        { "do": "store.presignGet", "key": "$keys.a", "expiresIn": 60, "save": "get" },
+        { "do": "send", "link": "$get", "expect": { "outcome": "refused" } }
+      ]
+    },
+    {
+      "name": "store: delete removes the file",
+      "keys": { "a": "a" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "store.delete", "key": "$keys.a" },
+        { "do": "store.head", "key": "$keys.a", "expect": null },
+        { "do": "store.read", "key": "$keys.a", "maxBytes": 10, "expect": null }
+      ]
+    },
+    {
+      "name": "store: a key with spaces, signs and accents",
+      "keys": { "a": "folder 1/a+b & c=d (e) caf\u00e9 100%.txt" },
+      "steps": [
+        { "do": "store.presignPut", "key": "$keys.a", "type": "text/plain", "bytes": 20, "expiresIn": 60, "save": "link" },
+        { "do": "send", "link": "$link", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "store.head", "key": "$keys.a", "expect": { "bytes": 20 } },
+        { "do": "store.presignGet", "key": "$keys.a", "expiresIn": 60, "save": "get" },
+        { "do": "send", "link": "$get", "expect": { "outcome": "ok", "body": { "file": "textA" } } }
+      ]
+    },
+    {
+      "name": "uploads: request, send, check, read, download, delete",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "image/png", "bytes": "$files.png.bytes", "save": "up",
+          "expect": { "method": "PUT", "headers": { "Content-Type": "image/png", "If-None-Match": "*" } } },
+        { "do": "send", "link": "$up", "body": { "file": "png" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.check", "key": "$up.key", "type": "image/png", "bytes": "$files.png.bytes", "expect": { "key": "$up.key", "type": "image/png", "bytes": "$files.png.bytes" } },
+        { "do": "uploads.read", "key": "$up.key", "expect": { "key": "$up.key", "type": "image/png", "bytes": "$files.png.bytes", "data": { "file": "png" } } },
+        { "do": "uploads.downloadLink", "key": "$up.key", "filename": "a.png", "save": "down" },
+        { "do": "send", "link": "$down.url", "expect": { "outcome": "ok", "body": { "file": "png" }, "headers": { "content-type": "image/png" } } },
+        { "do": "uploads.delete", "key": "$up.key" },
+        { "do": "uploads.delete", "key": "$up.key" },
+        { "do": "uploads.read", "key": "$up.key", "error": "not_found" }
+      ]
+    },
+    {
+      "name": "uploads: each request gets its own key",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "a" },
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "b" },
+        { "do": "differ", "values": ["$a.key", "$b.key"] },
+        { "do": "differ", "values": ["$a.id", "$b.id"] }
+      ]
+    },
+    {
+      "name": "uploads: requests that are refused",
+      "each": [
+        { "type": "application/zip", "bytes": 1, "code": "type_not_allowed" },
+        { "type": "image/PNG", "bytes": 1, "code": "type_not_allowed" },
+        { "type": "text/plain; charset=utf-8", "bytes": 1, "code": "type_not_allowed" },
+        { "type": "", "bytes": 1, "code": "type_not_allowed" },
+        { "type": null, "bytes": 1, "code": "invalid_request" },
+        { "type": "image/png", "bytes": 0, "code": "invalid_request" },
+        { "type": "image/png", "bytes": -1, "code": "invalid_request" },
+        { "type": "image/png", "bytes": 1.5, "code": "invalid_request" },
+        { "type": "image/png", "bytes": "1", "code": "invalid_request" },
+        { "type": "image/png", "bytes": true, "code": "invalid_request" },
+        { "type": "image/png", "bytes": null, "code": "invalid_request" },
+        { "type": "image/png", "bytes": 100001, "code": "too_large" }
+      ],
+      "steps": [{ "do": "uploads.requestUpload", "type": "$each.type", "bytes": "$each.bytes", "error": "$each.code" }]
+    },
+    {
+      "name": "uploads: a file of exactly the limit is allowed",
+      "steps": [{ "do": "uploads.requestUpload", "type": "image/png", "bytes": 100000 }]
+    },
+    {
+      "name": "uploads: each type accepts its own content",
+      "each": [
+        { "type": "image/jpeg", "file": "jpegStart", "size": "$files.jpegStart.bytes" },
+        { "type": "image/png", "file": "png", "size": "$files.png.bytes" },
+        { "type": "image/gif", "file": "gif", "size": "$files.gif.bytes" },
+        { "type": "image/webp", "file": "webp", "size": "$files.webp.bytes" },
+        { "type": "application/pdf", "file": "pdfStart", "size": "$files.pdfStart.bytes" },
+        { "type": "text/plain", "file": "textA", "size": "$files.textA.bytes" },
+        { "type": "text/plain", "file": "latin1", "size": "$files.latin1.bytes" },
+        { "type": "text/csv", "file": "csv", "size": "$files.csv.bytes" },
+        { "type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "file": "zip", "size": "$files.zip.bytes" },
+        { "type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "file": "zip", "size": "$files.zip.bytes" }
+      ],
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "$each.type", "bytes": "$each.size", "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "$each.file" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.check", "key": "$up.key", "type": "$each.type", "bytes": "$each.size", "expect": { "type": "$each.type", "bytes": "$each.size" } },
+        { "do": "uploads.read", "key": "$up.key", "type": "$each.type", "bytes": "$each.size", "expect": { "type": "$each.type", "data": { "file": "$each.file" } } }
+      ]
+    },
+    {
+      "name": "uploads: content that is not the declared type",
+      "each": [
+        { "type": "image/png", "file": "textA", "size": "$files.textA.bytes" },
+        { "type": "image/png", "file": "gif", "size": "$files.gif.bytes" },
+        { "type": "image/webp", "file": "riffNotWebp", "size": "$files.riffNotWebp.bytes" },
+        { "type": "application/pdf", "file": "zip", "size": "$files.zip.bytes" },
+        { "type": "text/plain", "file": "pdfStart", "size": "$files.pdfStart.bytes" },
+        { "type": "text/plain", "file": "nul", "size": "$files.nul.bytes" },
+        { "type": "text/csv", "file": "zip", "size": "$files.zip.bytes" },
+        { "type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "file": "csv", "size": "$files.csv.bytes" }
+      ],
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "$each.type", "bytes": "$each.size", "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "$each.file" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.check", "key": "$up.key", "type": "$each.type", "bytes": "$each.size", "error": "type_mismatch" },
+        { "do": "uploads.read", "key": "$up.key", "error": "type_mismatch" },
+        { "do": "store.head", "key": "$up.key", "expect": { "bytes": "$each.size" } }
+      ]
+    },
+    {
+      "name": "uploads: check compares with what the caller expects",
+      "keys": { "missing": "missing" },
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "up" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 20, "error": "not_found" },
+        { "do": "uploads.check", "key": "$keys.missing", "type": "text/plain", "bytes": 20, "error": "not_found" },
+        { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 21, "error": "size_mismatch" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/csv", "bytes": 20, "error": "type_mismatch" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/html", "bytes": 20, "error": "type_not_allowed" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 0, "error": "invalid_request" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": null, "error": "invalid_request" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 100001, "error": "too_large" },
+        { "do": "uploads.read", "key": "$up.key", "bytes": 21, "error": "size_mismatch" },
+        { "do": "uploads.read", "key": "$up.key", "type": "text/csv", "error": "type_mismatch" }
+      ]
+    },
+    {
+      "name": "uploads: check looks at the first bytes, read at all of them",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": "$files.longThenNul.bytes", "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "longThenNul" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": "$files.longThenNul.bytes" },
+        { "do": "uploads.read", "key": "$up.key", "error": "type_mismatch" }
+      ]
+    },
+    {
+      "name": "uploads: read applies the limits of the Uploads it is called on",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.create", "options": { "maxBytes": 19 } },
+        { "do": "uploads.read", "key": "$up.key", "error": "too_large" },
+        { "do": "uploads.create", "options": { "types": ["image/png"] } },
+        { "do": "uploads.read", "key": "$up.key", "error": "type_not_allowed" }
+      ]
+    },
+    {
+      "name": "uploads: a key outside the prefix is not found",
+      "keys": { "empty": "", "up": "../a", "dot": "./a", "gap": "a//b", "slash": "a/", "line": "a\nb" },
+      "each": [
+        { "key": "elsewhere/a" }, { "key": "" }, { "key": "$keys.empty" }, { "key": "$keys.up" }, { "key": "$keys.dot" },
+        { "key": "$keys.gap" }, { "key": "$keys.slash" }, { "key": "$keys.line" }
+      ],
+      "steps": [
+        { "do": "uploads.check", "key": "$each.key", "type": "text/plain", "bytes": 20, "error": "not_found" },
+        { "do": "uploads.read", "key": "$each.key", "error": "not_found" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$each.key" }], "error": "not_found" },
+        { "do": "uploads.downloadLink", "key": "$each.key", "error": "not_found" },
+        { "do": "uploads.delete", "key": "$each.key", "error": "not_found" }
+      ]
+    },
+    {
+      "name": "uploads: readAndDelete returns the files in order and removes them",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "a" },
+        { "do": "uploads.requestUpload", "type": "image/png", "bytes": "$files.png.bytes", "save": "b" },
+        { "do": "send", "link": "$a", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "send", "link": "$b", "body": { "file": "png" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$b.key" }, { "key": "$a.key", "type": "text/plain", "bytes": 20 }],
+          "expect": { "files": [{ "key": "$b.key", "type": "image/png", "data": { "file": "png" } }, { "key": "$a.key", "data": { "file": "textA" } }], "undeleted": [] } },
+        { "do": "store.head", "key": "$a.key", "expect": null },
+        { "do": "store.head", "key": "$b.key", "expect": null },
+        { "do": "uploads.readAndDelete", "files": [], "expect": { "files": [], "undeleted": [] } }
+      ]
+    },
+    {
+      "name": "uploads: readAndDelete deletes nothing unless every file was read",
+      "keys": { "missing": "missing" },
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "a" },
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "b" },
+        { "do": "uploads.requestUpload", "type": "image/png", "bytes": 20, "save": "bad" },
+        { "do": "send", "link": "$a", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "send", "link": "$b", "body": { "file": "textB" }, "expect": { "outcome": "ok" } },
+        { "do": "send", "link": "$bad", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$keys.missing" }], "error": "not_found" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$bad.key" }], "error": "type_mismatch" },
+        { "do": "fault", "method": "read", "call": 2, "kind": "error" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$b.key" }], "error": "unavailable" },
+        { "do": "fault", "method": "read", "call": 2, "kind": "short" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$b.key" }], "error": "unavailable" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$b.key" }],
+          "expect": { "files": [{ "data": { "file": "textA" } }, { "data": { "file": "textB" } }], "undeleted": [] } }
+      ]
+    },
+    {
+      "name": "uploads: readAndDelete still returns the files when a delete fails",
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "a" },
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "b" },
+        { "do": "send", "link": "$a", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "send", "link": "$b", "body": { "file": "textB" }, "expect": { "outcome": "ok" } },
+        { "do": "fault", "method": "delete", "call": 1, "kind": "error" },
+        { "do": "uploads.readAndDelete", "files": [{ "key": "$a.key" }, { "key": "$b.key" }],
+          "expect": { "files": [{ "data": { "file": "textA" } }, { "data": { "file": "textB" } }], "undeleted": ["$a.key"] } },
+        { "do": "store.head", "key": "$a.key", "expect": { "bytes": 20 } },
+        { "do": "store.head", "key": "$b.key", "expect": null }
+      ]
+    },
+    {
+      "name": "uploads: a store failure is unavailable",
+      "steps": [
+        { "do": "fault", "method": "presignPut", "call": 1, "kind": "error" },
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "error": "unavailable" },
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "fault", "method": "head", "call": 1, "kind": "error" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 20, "error": "unavailable" },
+        { "do": "fault", "method": "read", "call": 1, "kind": "error" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 20, "error": "unavailable" },
+        { "do": "fault", "method": "read", "call": 1, "kind": "short" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 20, "error": "unavailable" },
+        { "do": "fault", "method": "read", "call": 1, "kind": "short" },
+        { "do": "uploads.read", "key": "$up.key", "error": "unavailable" },
+        { "do": "fault", "method": "presignGet", "call": 1, "kind": "error" },
+        { "do": "uploads.downloadLink", "key": "$up.key", "error": "unavailable" },
+        { "do": "fault", "method": "delete", "call": 1, "kind": "error" },
+        { "do": "uploads.delete", "key": "$up.key", "error": "unavailable" }
+      ]
+    },
+    {
+      "name": "uploads: a download link names the file",
+      "each": [
+        { "filename": "report.txt", "header": "attachment; filename=\"report.txt\"; filename*=UTF-8''report.txt" },
+        { "filename": "Q1 \"final\" r\u00e9sum\u00e9 \ud83c\udf89/v2 (1)'s 100%.txt",
+          "header": "attachment; filename=\"Q1 _final_ r_sum_ __v2 (1)'s 100_.txt\"; filename*=UTF-8''Q1%20%22final%22%20r%C3%A9sum%C3%A9%20%F0%9F%8E%89_v2%20%281%29%27s%20100%25.txt" },
+        { "filename": "a\r\nX-Other: 1\\b", "header": "attachment; filename=\"a__X-Other: 1_b\"; filename*=UTF-8''a__X-Other%3A%201_b" },
+        { "filename": null, "header": "attachment" }
+      ],
+      "steps": [
+        { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "up" },
+        { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
+        { "do": "uploads.downloadLink", "key": "$up.key", "filename": "$each.filename", "save": "down" },
+        { "do": "send", "link": "$down.url", "expect": { "outcome": "ok", "body": { "file": "textA" }, "headers": { "content-type": "text/plain", "content-disposition": "$each.header" } } }
+      ]
+    },
+    {
+      "name": "uploads: an empty file name is refused",
+      "keys": { "a": "a" },
+      "steps": [{ "do": "uploads.downloadLink", "key": "$keys.a", "filename": "", "error": "invalid_request" }]
+    },
+    {
+      "name": "uploads: options that are refused",
+      "each": [
+        { "options": { "types": [] } },
+        { "options": { "types": ["application/zip"] } },
+        { "options": { "maxBytes": 0 } },
+        { "options": { "maxBytes": 1.5 } },
+        { "options": { "expiresIn": 0 } },
+        { "options": { "expiresIn": 3601 } },
+        { "options": { "prefix": "" } },
+        { "options": { "prefix": "no-slash" } },
+        { "options": { "prefix": "/a/" } },
+        { "options": { "prefix": "a/../b/" } }
+      ],
+      "steps": [{ "do": "uploads.create", "options": "$each.options", "error": "invalid_options" }]
+    }
+  ]
+}

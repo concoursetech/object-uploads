@@ -1,0 +1,36 @@
+{
+  "name": "object-uploads",
+  "version": "0.1.0",
+  "description": "Upload files straight to object storage with a signed link, then check them on the server.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "sideEffects": false,
+  "files": ["dist", "conformance"],
+  "exports": {
+    ".": "./dist/index.js",
+    "./s3": "./dist/s3.js",
+    "./memory": "./dist/memory.js",
+    "./testing": "./dist/testing.js"
+  },
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p test",
+    "test": "npm run build && npm run typecheck && node --test \"test/*.test.ts\""
+  },
+  "peerDependencies": {
+    "@aws-sdk/client-s3": "^3.729.0",
+    "@aws-sdk/s3-request-presigner": "^3.729.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-sdk/client-s3": { "optional": true },
+    "@aws-sdk/s3-request-presigner": { "optional": true }
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "3.1200.0",
+    "@aws-sdk/s3-request-presigner": "3.1200.0",
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
+}
