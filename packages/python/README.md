@@ -4,8 +4,6 @@ Signed uploads to object storage. A browser or program sends a file straight to 
 
 Needs Python 3.12 or later. The core has no dependencies. The `s3` extra adds boto3.
 
-The package is not on PyPI yet. Until then, install it from a clone of the repository with `pip install "<path to the clone>/packages/python[s3]"`. After that:
-
 ```sh
 pip install "object-uploads[s3]"
 ```

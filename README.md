@@ -10,7 +10,10 @@ There are two packages with the same behaviour:
 | Needs | Node 22 or later, ESM | Python 3.12 or later |
 | For S3 | `@aws-sdk/client-s3` and `@aws-sdk/s3-request-presigner`, `^3.729.0` | the `s3` extra, boto3 `>=1.35.2` |
 
-The packages are not on npm or PyPI yet. See [CONTRIBUTING.md](CONTRIBUTING.md) to build them from source.
+```sh
+npm install object-uploads @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
+pip install "object-uploads[s3]"
+```
 
 [docs/spec.md](docs/spec.md) has every interface and rule. Both packages pass the same [conformance cases](conformance/cases.json).
 

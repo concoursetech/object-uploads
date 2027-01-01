@@ -2,8 +2,6 @@
 
 A browser or program uploads a file straight to object storage with a signed link. The server then checks the file and uses it.
 
-The package is not on npm yet. Until then, run `npm ci` and `npm pack` in this folder, and install the `.tgz` file it makes in place of `object-uploads` below.
-
 Node 22 or later, ESM only. For Amazon S3, and services that support its API and `If-None-Match`:
 
 ```sh
