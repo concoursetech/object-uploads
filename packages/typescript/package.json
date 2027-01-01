@@ -3,6 +3,14 @@
   "version": "0.1.0",
   "description": "Upload files straight to object storage with a signed link, then check them on the server.",
   "license": "MIT",
+  "homepage": "https://github.com/concoursetech/object-uploads#readme",
+  "bugs": "https://github.com/concoursetech/object-uploads/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/concoursetech/object-uploads.git",
+    "directory": "packages/typescript"
+  },
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
   "type": "module",
   "engines": { "node": ">=22" },
   "sideEffects": false,

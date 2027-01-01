@@ -20,6 +20,10 @@ classifiers = [
   "Typing :: Typed",
 ]
 
+[project.urls]
+Source = "https://github.com/concoursetech/object-uploads"
+Issues = "https://github.com/concoursetech/object-uploads/issues"
+
 [project.optional-dependencies]
 # 1.35.2 is the first release whose PutObject takes IfNoneMatch.
 s3 = ["boto3>=1.35.2"]

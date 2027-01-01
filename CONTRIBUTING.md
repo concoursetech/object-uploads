@@ -42,7 +42,18 @@ The tests use no bucket unless `OBJECT_UPLOADS_TEST_BUCKET` is set. With it, bot
 
 For another S3 service, also set `OBJECT_UPLOADS_TEST_ENDPOINT` to its address.
 
-CI does not use a bucket. If you change a store, run the cases against a real one and say so in the pull request.
+CI runs the cases against [Silo](https://github.com/pgsty/silo), an S3 server in Docker. To do the same on your machine, from the top of the repository:
+
+```sh
+env $(bash scripts/test-server.sh) npm --prefix packages/typescript test
+docker rm -f object-uploads-test
+```
+
+CI does not use Amazon S3. If you change the S3 store, run the cases against a bucket there and say so in the pull request.
+
+## Releasing
+
+Both packages have the same version. Change it in `packages/typescript/package.json` and `packages/python/pyproject.toml`, run `npm install` and `uv lock`, and merge. Then push a tag such as `v0.1.0`. The [release workflow](.github/workflows/release.yml) tests the tag, builds both packages and publishes them. It uses trusted publishing, so no registry password is stored.
 
 ## Private data
 
