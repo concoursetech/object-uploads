@@ -1,17 +1,108 @@
 name: Release
 
-# A tag such as v0.1.0 publishes that version of both packages. npm and PyPI trust this file and the
-# environment names below, so there are no stored tokens. Only the two publish jobs can ask for one.
+# On every push to main:
+# - With changesets waiting, open or update the "Version packages" pull request.
+# - With none waiting, and a new version in the push, which is what merging that pull request gives, test
+#   and build that commit, publish both packages, then make the tag and the GitHub release.
+# A run that failed halfway can be run again. Each step leaves alone what is already published.
+#
+# npm and PyPI trust this file name and the environment names below, so there are no stored tokens.
+# Only the two publish jobs can ask for one.
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
 
+# One run at a time, in order. Without "max", a newer run would cancel a release that is waiting.
+concurrency:
+  group: release
+  queue: max
+
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changesets: ${{ steps.plan.outputs.changesets }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          file=packages/typescript/package.json
+          git fetch --quiet --depth=1 origin "$BEFORE"
+          git show "$BEFORE:$file" > "$RUNNER_TEMP/before.json"
+          old=$(jq -er .version "$RUNNER_TEMP/before.json")
+          new=$(jq -er .version "$file")
+          echo "version before $old, now $new"
+          if [ "$(printf '%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+            echo "::error::The version went down from $old to $new. Restore it. To undo a release, make a newer one."
+            exit 1
+          fi
+
+          # Changesets are waiting if the version step would change the version.
+          npx changeset version --allow-no-changes
+          if [ "$(jq -er .version package.json)" != "$new" ]; then
+            echo "changesets=true" | tee -a "$GITHUB_OUTPUT"
+            if [ "$old" != "$new" ]; then
+              echo "::warning::$new is not published, because more changesets are waiting. Merge the next version pull request."
+            fi
+          elif [ "$old" != "$new" ]; then
+            # The tag is made last. On another commit, it means this version was already released.
+            tag=$(git ls-remote origin "refs/tags/v$new")
+            if [ -n "$tag" ] && [ "${tag%%[[:space:]]*}" != "$GITHUB_SHA" ]; then
+              echo "::error::$new was already released from another commit. Release a higher version."
+              exit 1
+            fi
+            echo "publish=$new" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  version:
+    needs: plan
+    if: needs.plan.outputs.changesets == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm ci
+      # The action works from this run's commit. If main has moved on, the newer push has its own run.
+      - id: main
+        run: |
+          head=$(git ls-remote origin refs/heads/main)
+          if [ "${head%%[[:space:]]*}" = "$GITHUB_SHA" ]; then
+            echo "current=true" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "main has moved on. Leaving this to the newer run."
+          fi
+      - if: steps.main.outputs.current == 'true'
+        uses: changesets/action/version@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          script: npm run version-packages
+          commit-message: Version packages
+          pr-title: Version packages
+
   test:
+    needs: plan
+    if: needs.plan.outputs.publish != ''
     uses: ./.github/workflows/ci.yml
 
   build:
@@ -28,12 +119,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Check that the tag is the version of both packages
-        run: |
-          npm=$(node -p "require('./packages/typescript/package.json').version")
-          python=$(python -c "import tomllib; print(tomllib.load(open('packages/python/pyproject.toml', 'rb'))['project']['version'])")
-          echo "tag $GITHUB_REF_NAME, npm $npm, python $python"
-          test "$GITHUB_REF_NAME" = "v$npm" && test "$GITHUB_REF_NAME" = "v$python"
       - run: python -m pip install uv==0.14.0
       - run: mkdir -p out/npm out/pypi
       - run: npm ci && npm pack --pack-destination ../../out/npm
@@ -46,9 +131,10 @@ jobs:
           name: packages
           path: out
           if-no-files-found: error
+          overwrite: true # for a run that is run again from the start
 
   npm:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm
@@ -62,13 +148,13 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      # npm accepts a trusted publisher only for a package that exists, so the first version is
-      # published by hand. A version that is already there is left alone.
-      - run: |
-          if npm view "object-uploads@${GITHUB_REF_NAME#v}" version 2>/dev/null | grep -q .; then
+      - env:
+          VERSION: ${{ needs.plan.outputs.publish }}
+        run: |
+          if [ -n "$(npm view "object-uploads@$VERSION" version 2>/dev/null)" ]; then
             echo "Already on npm."
           else
-            npm publish ./out/npm/*.tgz --access public
+            npm publish "./out/npm/object-uploads-$VERSION.tgz" --access public
           fi
 
   pypi:
@@ -86,3 +172,26 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: out/pypi
+          skip-existing: true
+
+  github:
+    needs: [plan, npm, pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Make the tag and the release, with this version's part of the changelog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.publish }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Already released."
+          else
+            awk -v heading="## $VERSION" '/^## /{on = ($0 == heading); next} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
