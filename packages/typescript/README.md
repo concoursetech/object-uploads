@@ -31,6 +31,12 @@ await uploads.check({ key: upload.key, type: "image/png", bytes: 48_213 });
 
 `read` returns a file, `readAndDelete` returns several and removes them, and `downloadLink` makes a link that downloads one.
 
+`check`, `read` and `readAndDelete` take a `signal`, which stops the call at your own deadline with the code `unavailable`. `readAndDelete` then deletes nothing, unless it had already begun to delete: in that case it finishes.
+
+```ts
+await uploads.check(file, { signal: AbortSignal.timeout(5_000) });
+```
+
 Every error is an `UploadError` with a `code`. With the code `unavailable`, `reason` has the error code of the storage service, for logs.
 
 - A link is a password until it expires. Do not log it.

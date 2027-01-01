@@ -20,8 +20,8 @@ interface ObjectStart extends ObjectInfo { data: Uint8Array }        // data: it
 interface ObjectStore {
   presignPut(key: string, options: { type: string; bytes: number; expiresIn: number }): Promise<UploadLink>;
   presignGet(key: string, options: { expiresIn: number; filename?: string }): Promise<string>;
-  head(key: string): Promise<ObjectInfo | null>;
-  read(key: string, options: { maxBytes: number }): Promise<ObjectStart | null>;
+  head(key: string, options?: { signal?: AbortSignal }): Promise<ObjectInfo | null>;
+  read(key: string, options: { maxBytes: number; signal?: AbortSignal }): Promise<ObjectStart | null>;
   delete(key: string): Promise<void>;
 }
 
@@ -37,9 +37,9 @@ interface UploadedFile extends CheckedFile { data: Uint8Array }
 
 interface Uploads {
   requestUpload(file: { type: string; bytes: number }): Promise<UploadLink & { id: string; key: string; expiresAt: Date }>;
-  check(file: Required<FileRef>): Promise<CheckedFile>;
-  read(file: FileRef): Promise<UploadedFile>;
-  readAndDelete(files: readonly FileRef[]): Promise<{ files: UploadedFile[]; undeleted: string[] }>;
+  check(file: Required<FileRef>, options?: { signal?: AbortSignal }): Promise<CheckedFile>;
+  read(file: FileRef, options?: { signal?: AbortSignal }): Promise<UploadedFile>;
+  readAndDelete(files: readonly FileRef[], options?: { signal?: AbortSignal }): Promise<{ files: UploadedFile[]; undeleted: string[] }>;
   delete(key: string): Promise<void>;
   downloadLink(key: string, options?: { filename?: string }): Promise<{ url: string; expiresAt: Date }>;
 }
@@ -109,6 +109,7 @@ def memory_store(*, now: Callable[[], float] = time.time) -> MemoryStore: ...   
 - **`delete`** succeeds when there is no such file. An upload link that has not expired can then store a file there again, so clean up well after `expiresAt`, with time for signing and for an upload that had already started.
 - **`downloadLink`** calls no storage and does not look for the file. The link always downloads, and never opens in the page. `filename` has 1 to 255 code points.
 - **Wrong length.** A store read must give as many bytes as the smaller of its `maxBytes` and the object's size. Any other number is `unavailable`. This comes before rules 3 to 5.
+- **`signal`** (TypeScript only) cancels `check`, `read` and `readAndDelete`. The call raises `unavailable` at once, also when the store ignores the signal. `reason` is the name of the signal's own reason: `TimeoutError` for `AbortSignal.timeout`, `AbortError` for a plain `abort()`. If the signal is already aborted, rule 1 still comes first and no store call is made. If `readAndDelete` is aborted before it has read all the files, it deletes nothing. Once it has begun to delete, an abort has no effect. boto3 cannot cancel a call, so Python has no equivalent: set timeouts on the client.
 
 ## Rules of an ObjectStore
 
@@ -117,6 +118,7 @@ def memory_store(*, now: Callable[[], float] = time.time) -> MemoryStore: ...   
 - `head` and `read` give null (None) when there is no object. `read` gives the first `maxBytes` bytes, or the whole object if it is smaller, and always the full size. It never returns less without raising.
 - `head` and `read` raise `type_mismatch` for an object stored with a `Content-Encoding`, also one stored before the package was used. The link cannot stop a sender from adding that header, and a download would decode the file, so the bytes that were checked would not be the ones a person gets.
 - `delete` succeeds when there is no object.
+- TypeScript: `head` and `read` get the caller's `signal` if there is one, and should stop their work when it is aborted. A store that ignores it still works, but its request runs on after the caller has its error.
 - `contentDisposition()` is `attachment`. With a name, each of U+0000 to U+001F, U+007F to U+009F, `/` and `\` becomes `_`, and an unpaired surrogate becomes U+FFFD. It gives `attachment; filename="A"; filename*=UTF-8''E`. In A every code point outside U+0020 to U+007E, and each `"` and `%`, is `_`. E is the UTF-8 name, percent-encoded except letters, digits and `-._~!`.
 
 `s3Store` also follows these:
@@ -125,6 +127,7 @@ def memory_store(*, now: Callable[[], float] = time.time) -> MemoryStore: ...   
 - TypeScript: the SDK leaves the type unsigned, so pass `signableHeaders`. By default it also puts the checksum of an empty body in the link. Sign through `Object.create(client, { config: { value: { ...client.config, requestChecksumCalculation: async () => "WHEN_REQUIRED" } } })`, which leaves the caller's client as it was.
 - Python: boto3 signs links with Signature Version 2 unless told otherwise, and that covers neither length nor `If-None-Match`. The caller must make the client with `Config(signature_version="s3v4")`. The client's own settings do not show the difference, so only the check above finds it.
 - `read` sends `Range: bytes=0-(maxBytes-1)`. The full size is in `Content-Range`, or in `Content-Length` if the service ignored the range. It stops at `maxBytes` and closes the body. A reply with status 206 and no usable `Content-Range` is `unavailable`. Status 416 is an empty object, with type null.
+- TypeScript: `head` and `read` pass `signal` to the SDK as `abortSignal`. That covers the request and not always the body, so `read` also closes a body that is still arriving, which frees its connection.
 - Status 404 is a missing object, except error code `NoSuchBucket`, which is `unavailable`. A reply to HEAD has no body and so no code: `head`, and with it `check`, reports a missing bucket as a missing file. `read` and `delete` do not. Status 403 is `unavailable`: without `s3:ListBucket` on the bucket, S3 answers 403 for a missing object, so grant it, with `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on the objects.
 - Methods do not use `this`. To sign for a public address and read through a private one, take `presignPut` and `presignGet` from a second store.
 
@@ -135,13 +138,13 @@ Every error is an `UploadError`. Its message is fixed text for its code and may 
 | Code | Raised when | Usual HTTP answer |
 | --- | --- | --- |
 | `invalid_options` | `createUploads` gets no types, an unknown type, a limit or time out of range, or a prefix that does not end in `/` or whose keys would break the key rules; or the client signs links that do not enforce the rules | 500 |
-| `invalid_request` | `bytes`, `type`, `key` or `filename` is missing, malformed or the wrong kind of value | 400 |
+| `invalid_request` | `bytes`, `type`, `key`, `filename` or `signal` is missing, malformed or the wrong kind of value | 400 |
 | `type_not_allowed` | the type is not in `types` | 400 |
 | `too_large` | the size is over `maxBytes` | 413 |
 | `not_found` | there is no file at the key, or the key is not one of this `Uploads` | 404 |
 | `size_mismatch` | the stored size is not the expected one, or is 0 | 400 |
 | `type_mismatch` | the stored type or the content is not the expected type | 400 |
-| `unavailable` | storage failed, timed out, refused access or sent the wrong number of bytes, or there are no credentials to sign with | 503 |
+| `unavailable` | storage failed, timed out, refused access, was cancelled by `signal` or sent the wrong number of bytes, or there are no credentials to sign with | 503 |
 
 Anything a store raises that is not an `UploadError` becomes `unavailable`. The original error can name the bucket, so it is not attached: no `cause`, `__cause__` or `__context__`. `reason` keeps the service's error code, or else the error's class name, if it matches `^[A-Za-z0-9_.]{1,64}$`. It is for logs, and is null for other codes, also when a store sets it.
 
@@ -158,4 +161,4 @@ It is stateless. The app keeps its own records, decides who may upload, read or 
 
 ## Conformance
 
-`format` in `cases.json` explains the steps. Each package ships a copy, and a test keeps it equal. Both suites run every case against their memory store. They also run them against a real bucket when `OBJECT_UPLOADS_TEST_BUCKET` is set, with the SDK's usual credentials and region, and at `OBJECT_UPLOADS_TEST_ENDPOINT` with path-style addresses if that is set. Cases delete what they store. Each suite also tests its `s3Store` offline: what the link signs, a client that signs badly, a short body, a partial reply with no usable range, an ignored range, and statuses 403, 404 and 416.
+`format` in `cases.json` explains the steps. Each package ships a copy, and a test keeps it equal. Both suites run every case against their memory store. They also run them against a real bucket when `OBJECT_UPLOADS_TEST_BUCKET` is set, with the SDK's usual credentials and region, and at `OBJECT_UPLOADS_TEST_ENDPOINT` with path-style addresses if that is set. Cases delete what they store. Each suite also tests its `s3Store` offline: what the link signs, a client that signs badly, a short body, a partial reply with no usable range, an ignored range, and statuses 403, 404 and 416. The TypeScript suite also aborts a request with no reply and a body that stalls.

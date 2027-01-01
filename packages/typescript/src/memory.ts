@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { contentDisposition } from "./content-disposition.js";
-import { UploadError } from "./errors.js";
+import { throwIfAborted, UploadError } from "./errors.js";
 import type { ObjectStore } from "./store.js";
 
 /** Makes one HTTP request. Header names in the reply are lower case. */
@@ -49,12 +49,14 @@ export function memoryStore(options: { now?: () => number } = {}): ObjectStore &
       return addLink({ method: "GET", key, disposition, endsAt: now() + expiresIn * 1000 });
     },
 
-    async head(key) {
+    async head(key, options) {
+      throwIfAborted(options?.signal);
       const object = find(key);
       return object ? { type: object.type, bytes: object.data.length } : null;
     },
 
-    async read(key, { maxBytes }) {
+    async read(key, { maxBytes, signal }) {
+      throwIfAborted(signal);
       const object = find(key);
       return object ? { type: object.type, bytes: object.data.length, data: object.data.slice(0, maxBytes) } : null;
     },

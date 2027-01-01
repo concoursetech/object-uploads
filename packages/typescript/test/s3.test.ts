@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import type { RequestListener } from "node:http";
 import { after, test, type TestContext } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { inspect } from "node:util";
-import type { S3ClientConfig } from "@aws-sdk/client-s3";
+import type { S3Client, S3ClientConfig } from "@aws-sdk/client-s3";
 import { createUploads, UploadError, type ObjectStore, type UploadErrorCode } from "object-uploads";
 import { s3Store } from "object-uploads/s3";
 import { conformanceCases, runConformanceCase } from "object-uploads/testing";
@@ -198,4 +200,96 @@ test("a refused connection is unavailable", async () => {
   await raises(store.head("a"), "unavailable", /./);
   await raises(store.read("a", { maxBytes: 10 }), "unavailable", /./);
   await raises(store.delete("a"), "unavailable", /./);
+});
+
+test("an abort ends a request with no reply, and closes its connection", { timeout: 10_000 }, async (t) => {
+  let arrived = Promise.withResolvers<void>();
+  let closed = Promise.withResolvers<void>();
+  const store = await storeFor(t, (_request, response) => {
+    response.on("close", closed.resolve);
+    arrived.resolve();
+  });
+  const uploads = createUploads({ store, types: ["text/plain"], maxBytes: 100 });
+  const file = { key: "uploads/a", type: "text/plain", bytes: 10 };
+  const calls: ((signal: AbortSignal) => Promise<unknown>)[] = [
+    (signal) => store.head("a", { signal }),
+    (signal) => store.read("a", { maxBytes: 10, signal }),
+    (signal) => uploads.check(file, { signal }),
+    (signal) => uploads.read(file, { signal }),
+    (signal) => uploads.readAndDelete([file], { signal }),
+  ];
+  for (const call of calls) {
+    arrived = Promise.withResolvers();
+    closed = Promise.withResolvers();
+    const controller = new AbortController();
+    const result = raises(call(controller.signal), "unavailable", "AbortError");
+    await arrived.promise;
+    controller.abort();
+    await result;
+    await closed.promise;
+  }
+  await raises(uploads.check(file, { signal: AbortSignal.timeout(50) }), "unavailable", "TimeoutError");
+});
+
+/** Its requests ignore the signal, so only the store can close the body. */
+function clientWithoutSignal(endpoint: string): S3Client {
+  const { requestHandler } = makeClient(endpoint).config;
+  const handle: typeof requestHandler.handle = (request) => requestHandler.handle(request);
+  return makeClient(endpoint, { requestHandler: { handle } });
+}
+
+// With a checksum header, the SDK puts the body in a stream of its own, or reads all of it before it returns.
+for (const [name, client, headers] of [
+  ["a body that stalls", makeClient, {}],
+  ["a body that stalls, with a checksum", makeClient, { "x-amz-checksum-crc32": "AAAAAA==" }],
+  ["a body that stalls, if the SDK does not", clientWithoutSignal, {}],
+] as const) {
+  test(`an abort closes ${name}`, { timeout: 10_000 }, async (t) => {
+    const stalled = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const server = await listen((_request, response) => {
+      response.on("close", closed.resolve);
+      response.writeHead(206, { "content-length": 10, "content-range": "bytes 0-9/20", ...headers });
+      response.write("abcde", () => stalled.resolve());
+    });
+    t.after(server.close);
+    const store = s3Store({ client: client(server.endpoint), bucket });
+    const controller = new AbortController();
+    const result = raises(store.read("a", { maxBytes: 10, signal: controller.signal }), "unavailable", "AbortError");
+    await stalled.promise;
+    await wait(100); // for the client to start on the body
+    controller.abort();
+    await result;
+    await closed.promise;
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  });
+}
+
+test("a signal that is already aborted makes no request", async (t) => {
+  let requests = 0;
+  const store = await storeFor(t, (_request, response) => {
+    requests += 1;
+    response.end();
+  });
+  const uploads = createUploads({ store, types: ["text/plain"], maxBytes: 100 });
+  const file = { key: "uploads/a", type: "text/plain", bytes: 10 };
+  const signal = AbortSignal.abort();
+  await raises(store.head("a", { signal }), "unavailable", "AbortError");
+  await raises(store.read("a", { maxBytes: 10, signal }), "unavailable", "AbortError");
+  await raises(uploads.check(file, { signal }), "unavailable", "AbortError");
+  await raises(uploads.read(file, { signal }), "unavailable", "AbortError");
+  await raises(uploads.readAndDelete([file], { signal }), "unavailable", "AbortError");
+  assert.equal(requests, 0);
+});
+
+test("a signal that is not aborted keeps no listeners", { timeout: 10_000 }, async (t) => {
+  const store = await storeFor(t, (_request, response) => {
+    response.writeHead(200, { "content-type": "text/plain", "content-length": 5 }).end("abcde");
+  });
+  const { signal } = new AbortController();
+  assert.deepEqual(await store.head("a", { signal }), { type: "text/plain", bytes: 5 });
+  assert.equal((await store.read("a", { maxBytes: 10, signal }))?.data.length, 5);
+  assert.equal((await store.read("a", { maxBytes: 2, signal }))?.data.length, 2);
+  // The SDK removes its own when the request closes, a moment after the reply.
+  while (getEventListeners(signal, "abort").length > 0) await wait(5, undefined, { signal: t.signal });
 });

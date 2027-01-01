@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { inspect } from "node:util";
-import { contentDisposition, createUploads, UploadError, type ObjectStore } from "object-uploads";
+import { contentDisposition, createUploads, UploadError, type ObjectStore, type Uploads } from "object-uploads";
 import { memoryStore } from "object-uploads/memory";
 
 const options = { types: ["text/plain", "image/png"] as const, maxBytes: 100 };
@@ -42,6 +42,16 @@ test("values of the wrong kind are refused", async () => {
   }
   await assert.rejects(uploads.downloadLink("uploads/a", { filename: 1 }), code("invalid_request"));
   await uploads.downloadLink("uploads/a", null);
+  const file = { key: "uploads/a", type: "text/plain", bytes: 1 };
+  await assert.rejects(uploads.check(file, { signal: "stop" }), code("invalid_request"));
+  await assert.rejects(uploads.read(file, { signal: {} }), code("invalid_request"));
+  await assert.rejects(uploads.readAndDelete([], { signal: 1 }), code("invalid_request"));
+  for (const signal of [0, false, "", NaN]) {
+    await assert.rejects(uploads.check(file, { signal }), code("invalid_request"));
+    await assert.rejects(uploads.read(file, { signal }), code("invalid_request"));
+    await assert.rejects(uploads.readAndDelete([file], { signal }), code("invalid_request"));
+  }
+  await assert.rejects(uploads.check(file, { signal: null }), code("not_found"));
   for (const change of [{ types: undefined }, { types: "text/plain" }, { maxBytes: true }, { maxBytes: "1" }, { prefix: 1 }]) {
     assert.throws(() => createUploads({ ...options, store: memoryStore(), ...change } as any), code("invalid_options"));
   }
@@ -126,4 +136,110 @@ test("check notices a file that changes after the first call", async () => {
   await assert.rejects(replaced.check(file), code("size_mismatch"));
   const deleted = createUploads({ ...options, store: { ...memoryStore(), head } });
   await assert.rejects(deleted.check(file), code("not_found"));
+});
+
+/** A store written for 0.1.0, in which every file is "abc". It records the arguments of each call. */
+function oldStore() {
+  const calls: unknown[][] = [];
+  const data = new TextEncoder().encode("abc");
+  const store = {
+    ...memoryStore(),
+    async head(key: string) {
+      calls.push(["head", ...arguments]);
+      return { type: "text/plain", bytes: 3 };
+    },
+    async read(key: string, options: { maxBytes: number }) {
+      calls.push(["read", ...arguments]);
+      return { type: "text/plain", bytes: 3, data };
+    },
+    async delete(key: string) {
+      calls.push(["delete", ...arguments]);
+    },
+  };
+  return { store, calls, files: ["uploads/a", "uploads/b"].map((key) => ({ key, type: "text/plain", bytes: 3 })) };
+}
+
+test("without a signal, a store gets the same arguments as before", async () => {
+  const { store, calls, files } = oldStore();
+  const uploads = createUploads({ ...options, store });
+  await Promise.all(files.slice(0, 1).map(uploads.check));
+  await Promise.all([files.slice(0, 1)].map(uploads.readAndDelete));
+  assert.deepEqual(calls, [
+    ["head", "uploads/a"],
+    ["read", "uploads/a", { maxBytes: 65_536 }],
+    ["read", "uploads/a", { maxBytes: 100 }],
+    ["delete", "uploads/a"],
+  ]);
+});
+
+test("calls written for 0.1.0 compile, and a signal without its name does not", async () => {
+  const store = memoryStore();
+  const uploads = createUploads({ ...options, store });
+  assert.deepEqual(await Promise.all(["a", "b"].map(store.head)), [null, null]);
+  const wrapped: Uploads = { ...uploads, check: (...args) => uploads.check(...args) };
+  const file = { key: "uploads/a", type: "text/plain", bytes: 1 };
+  // @ts-expect-error
+  await assert.rejects(wrapped.check(file, new AbortController().signal), code("not_found"));
+});
+
+test("an abort ends the call even if the store ignores the signal", { timeout: 10_000 }, async () => {
+  const { store, calls, files } = oldStore();
+  const never = () => new Promise<never>(() => {});
+  const silent = createUploads({ ...options, store: { ...store, head: never, read: never } });
+  const signal = AbortSignal.timeout(20);
+  const isTimeout = (error: unknown) => code("unavailable")(error) && (error as UploadError).reason === "TimeoutError";
+  // A timeout signal does not keep the process alive.
+  const alive = setInterval(() => {}, 1000);
+  await Promise.all([
+    assert.rejects(silent.check(files[0]!, { signal }), isTimeout),
+    assert.rejects(silent.read(files[0]!, { signal }), isTimeout),
+    assert.rejects(silent.readAndDelete(files, { signal }), isTimeout),
+  ]).finally(() => clearInterval(alive));
+  assert.deepEqual(calls, []);
+});
+
+test("the reason of an abort never holds its message or another code", async () => {
+  const { store, files } = oldStore();
+  const uploads = createUploads({ ...options, store });
+  for (const [raised, reason] of [[new UploadError("not_found"), "UploadError"], ["secret-bucket", null]]) {
+    await assert.rejects(uploads.check(files[0]!, { signal: AbortSignal.abort(raised) }), (error) => {
+      assert(error instanceof UploadError);
+      assert.deepEqual([error.code, error.reason], ["unavailable", reason]);
+      return !inspect(error).includes("secret-bucket");
+    });
+  }
+});
+
+test("readAndDelete deletes nothing if aborted while it reads, and finishes once it deletes", async () => {
+  for (const [method, deleted] of [["read", 0], ["delete", 2]] as const) {
+    const { store, calls, files } = oldStore();
+    const controller = new AbortController();
+    const uploads = createUploads({
+      ...options,
+      store: {
+        ...store,
+        async read(key, options) {
+          if (method === "read" && key === "uploads/b") controller.abort();
+          return store.read(key, options);
+        },
+        async delete(key) {
+          if (method === "delete") controller.abort();
+          return store.delete(key);
+        },
+      },
+    });
+    const result = uploads.readAndDelete(files, { signal: controller.signal });
+    if (deleted) assert.deepEqual((await result).undeleted, []);
+    else await assert.rejects(result, code("unavailable"));
+    assert.equal(calls.filter(([name]) => name === "delete").length, deleted);
+  }
+});
+
+test("the memory store takes a signal", async () => {
+  const store = memoryStore();
+  const { signal } = new AbortController();
+  assert.equal(await store.head("a", { signal }), null);
+  assert.equal(await store.read("a", { maxBytes: 1, signal }), null);
+  await assert.rejects(store.head("a", { signal: AbortSignal.abort() }), code("unavailable"));
+  await assert.rejects(store.read("a", { maxBytes: 1, signal: AbortSignal.abort() }), code("unavailable"));
 });
