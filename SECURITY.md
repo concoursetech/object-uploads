@@ -1,8 +1,8 @@
 # Security
 
-Report a vulnerability in private: open the repository's Security tab on GitHub and choose "Report a vulnerability". Do not open a public issue.
+Do not describe a vulnerability in a public issue. Open an issue that says only that you have a security report, and a maintainer will give you a private way to send it.
 
-Say which package and version you use, what happens, and how to repeat it. Leave out real links, keys, bucket names and credentials.
+In the private report, say which package and version you use, what happens, and how to repeat it. Leave out real links, keys, bucket names and credentials.
 
 Fixes go into the latest version only.
 
