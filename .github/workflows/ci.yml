@@ -10,6 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Check that every file has the same version
+        run: node scripts/version.mjs --check
+      - run: npm ci
+      - run: npm test
+      - name: Try the version step with the changesets that are waiting
+        run: npx changeset version --allow-no-changes && node scripts/version.mjs
+
   typescript:
     strategy:
       fail-fast: false

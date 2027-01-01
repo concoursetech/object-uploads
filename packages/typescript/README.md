@@ -47,3 +47,5 @@ import { runConformance } from "object-uploads/testing";
 
 await runConformance({ store: myStore });
 ```
+
+Changes in each version are in the [changelog](https://github.com/concoursetech/object-uploads/blob/main/CHANGELOG.md).

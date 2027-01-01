@@ -23,6 +23,7 @@ classifiers = [
 [project.urls]
 Source = "https://github.com/concoursetech/object-uploads"
 Issues = "https://github.com/concoursetech/object-uploads/issues"
+Changelog = "https://github.com/concoursetech/object-uploads/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # 1.35.2 is the first release whose PutObject takes IfNoneMatch.

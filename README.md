@@ -15,7 +15,7 @@ npm install object-uploads @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
 pip install "object-uploads[s3]"
 ```
 
-[docs/spec.md](docs/spec.md) has every interface and rule. Both packages pass the same [conformance cases](conformance/cases.json).
+[docs/spec.md](docs/spec.md) has every interface and rule. Both packages pass the same [conformance cases](conformance/cases.json). They have the same version and one [changelog](CHANGELOG.md).
 
 ## TypeScript
 
