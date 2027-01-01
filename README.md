@@ -69,6 +69,14 @@ The other methods, by their TypeScript names:
 - `delete` removes a file.
 - `downloadLink` makes a signed link that always downloads.
 
+In TypeScript, `check`, `read` and `readAndDelete` take a `signal`, which stops the call at your own deadline with the code `unavailable`:
+
+```ts
+await uploads.check(file, { signal: AbortSignal.timeout(5_000) });
+```
+
+Python has no equivalent, because boto3 cannot cancel a call. Set timeouts on the client instead.
+
 Every error is an `UploadError` with a `code`. The spec lists the [codes and the usual HTTP answers](docs/spec.md#errors).
 
 ## What the link enforces

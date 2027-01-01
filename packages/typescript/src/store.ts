@@ -15,11 +15,14 @@ export interface ObjectStart extends ObjectInfo {
   data: Uint8Array;
 }
 
+// `Object` lets `keys.map(store.head)` compile, and `aborted` refuses a signal passed without `{ signal }`.
+export type CallOptions = { signal?: AbortSignal; aborted?: never } & Object;
+
 /** Where the files are kept. docs/spec.md lists the rules each method must follow. */
 export interface ObjectStore {
   presignPut(key: string, options: { type: string; bytes: number; expiresIn: number }): Promise<UploadLink>;
   presignGet(key: string, options: { expiresIn: number; filename?: string }): Promise<string>;
-  head(key: string): Promise<ObjectInfo | null>;
-  read(key: string, options: { maxBytes: number }): Promise<ObjectStart | null>;
+  head(key: string, options?: CallOptions): Promise<ObjectInfo | null>;
+  read(key: string, options: { maxBytes: number; signal?: AbortSignal }): Promise<ObjectStart | null>;
   delete(key: string): Promise<void>;
 }

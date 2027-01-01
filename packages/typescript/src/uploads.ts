@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { contentMatches, isFileType, type FileType } from "./content.js";
-import { callStore, UploadError } from "./errors.js";
-import type { ObjectInfo, ObjectStart, ObjectStore, UploadLink } from "./store.js";
+import { callStore, throwIfAborted, UploadError } from "./errors.js";
+import type { CallOptions, ObjectInfo, ObjectStart, ObjectStore, UploadLink } from "./store.js";
 
 export type { FileType };
 
@@ -27,12 +27,18 @@ export interface Uploads {
     type: string;
     bytes: number;
   }): Promise<UploadLink & { id: string; key: string; expiresAt: Date }>;
-  /** Checks a stored file by its size, type and first 65,536 bytes. */
-  check(file: Required<FileRef>): Promise<CheckedFile>;
-  /** Reads a stored file and checks all of it. */
-  read(file: FileRef): Promise<UploadedFile>;
-  /** Reads every file, then deletes them. If it throws, it deleted nothing. */
-  readAndDelete(files: readonly FileRef[]): Promise<{ files: UploadedFile[]; undeleted: string[] }>;
+  /** Checks a stored file by its size, type and first 65,536 bytes. An abort ends it with the code `unavailable`. */
+  check(file: Required<FileRef>, options?: CallOptions): Promise<CheckedFile>;
+  /** Reads a stored file and checks all of it. An abort ends it with the code `unavailable`. */
+  read(file: FileRef, options?: CallOptions): Promise<UploadedFile>;
+  /**
+   * Reads every file, then deletes them. If it throws, it deleted nothing.
+   * An abort ends it with the code `unavailable`, unless it has begun to delete.
+   */
+  readAndDelete(
+    files: readonly FileRef[],
+    options?: CallOptions,
+  ): Promise<{ files: UploadedFile[]; undeleted: string[] }>;
   /** Succeeds when there is no such file. */
   delete(key: string): Promise<void>;
   /** Does not look for the file. The link downloads it and never opens it in the page. */
@@ -40,6 +46,12 @@ export interface Uploads {
 }
 
 const CHECKED_BYTES = 65_536;
+
+function signalOf(options: CallOptions | undefined): AbortSignal | undefined {
+  const signal = options?.signal ?? undefined;
+  if (signal !== undefined && typeof signal.addEventListener !== "function") throw new UploadError("invalid_request");
+  return signal;
+}
 
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1;
 
@@ -104,8 +116,11 @@ export function createUploads(options: {
     return stored.type as FileType;
   }
 
-  async function readStored(file: FileRef, limit: number): Promise<UploadedFile> {
-    const stored: ObjectStart | null = await callStore(() => store.read(file.key, { maxBytes: limit }));
+  async function readStored(file: FileRef, limit: number, signal: AbortSignal | undefined): Promise<UploadedFile> {
+    const stored: ObjectStart | null = await callStore(
+      () => store.read(file.key, { maxBytes: limit, ...(signal && { signal }) }),
+      signal,
+    );
     if (!stored) throw new UploadError("not_found");
     if (stored.data.length !== Math.min(limit, stored.bytes)) throw new UploadError("unavailable");
     const type = checkStored(stored, file);
@@ -113,12 +128,12 @@ export function createUploads(options: {
     return { key: file.key, type, bytes: stored.bytes, data: stored.data };
   }
 
-  async function read(file: FileRef): Promise<UploadedFile> {
+  async function read(file: FileRef, options?: CallOptions): Promise<UploadedFile> {
     const { key, type, bytes } = file ?? {};
     checkKey(key);
     if (type !== undefined && type !== null) checkType(type);
     if (bytes !== undefined && bytes !== null) checkBytes(bytes);
-    return readStored({ key, type, bytes }, maxBytes);
+    return readStored({ key, type, bytes }, maxBytes, signalOf(options));
   }
 
   // Taken before signing, and in whole seconds as in a signature, so a link never ends sooner than this.
@@ -136,24 +151,27 @@ export function createUploads(options: {
       return { url, method, headers, id, key, expiresAt };
     },
 
-    async check(file) {
+    async check(file, options) {
       const { key, type, bytes } = file ?? {};
       checkKey(key);
       checkType(type);
       checkBytes(bytes);
-      const stored = await callStore(() => store.head(key));
+      const signal = signalOf(options);
+      const stored = await callStore(() => (signal ? store.head(key, { signal }) : store.head(key)), signal);
       if (!stored) throw new UploadError("not_found");
       checkStored(stored, { key, type, bytes });
-      const checked = await readStored({ key, type, bytes }, CHECKED_BYTES);
+      const checked = await readStored({ key, type, bytes }, CHECKED_BYTES, signal);
       return { key, type: checked.type, bytes: checked.bytes };
     },
 
     read,
 
-    async readAndDelete(refs) {
+    async readAndDelete(refs, options) {
       if (!Array.isArray(refs)) throw new UploadError("invalid_request");
+      const signal = signalOf(options);
       const files: UploadedFile[] = [];
-      for (const ref of [...refs]) files.push(await read(ref));
+      for (const ref of [...refs]) files.push(await read(ref, { signal }));
+      throwIfAborted(signal);
       const undeleted: string[] = [];
       for (const { key } of files) {
         try {

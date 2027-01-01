@@ -17,7 +17,7 @@ const statusOf = (error: unknown): number | undefined =>
   (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode;
 
 /** Gives null when there is no such object. */
-function callS3<T>(call: () => Promise<T>): Promise<T | null> {
+function callS3<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T | null> {
   return callStore(async () => {
     try {
       return await call();
@@ -25,7 +25,7 @@ function callS3<T>(call: () => Promise<T>): Promise<T | null> {
       if (statusOf(error) === 404 && (error as Error).name !== "NoSuchBucket") return null;
       throw error;
     }
-  });
+  }, signal);
 }
 
 function checkUploadLink(url: string): void {
@@ -43,7 +43,11 @@ function sizeOf(output: GetObjectCommandOutput): number | undefined {
   return size === undefined ? undefined : Number(size);
 }
 
-async function readStart(output: GetObjectCommandOutput, maxBytes: number): Promise<ObjectStart> {
+async function readStart(
+  output: GetObjectCommandOutput,
+  maxBytes: number,
+  signal: AbortSignal | undefined,
+): Promise<ObjectStart> {
   const body = output.Body as AsyncIterable<Uint8Array> & { destroy?: () => void };
   const bytes = sizeOf(output);
   if (output.ContentEncoding || bytes === undefined) {
@@ -53,11 +57,19 @@ async function readStart(output: GetObjectCommandOutput, maxBytes: number): Prom
   const wanted = Math.min(maxBytes, bytes);
   const data = new Uint8Array(wanted);
   let length = 0;
-  for await (const chunk of body) {
-    data.set(chunk.subarray(0, wanted - length), length);
-    length = Math.min(wanted, length + chunk.length);
-    // Leaving the loop closes the connection, so a reply of the right length is read to its end instead.
-    if (length === wanted && output.ContentLength !== wanted) break;
+  // The signal given to the SDK covers the request, and not always the body.
+  const stop = () => body.destroy?.();
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    for await (const chunk of body) {
+      data.set(chunk.subarray(0, wanted - length), length);
+      length = Math.min(wanted, length + chunk.length);
+      // Leaving the loop closes the connection, so a reply of the right length is read to its end instead.
+      if (length === wanted && output.ContentLength !== wanted) break;
+    }
+  } finally {
+    signal?.removeEventListener("abort", stop);
   }
   if (length < wanted) throw new UploadError("unavailable");
   return { type: output.ContentType ?? null, bytes, data };
@@ -101,26 +113,31 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
         ),
       ),
 
-    async head(key) {
-      const output = await callS3(() => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })));
+    async head(key, options) {
+      const signal = options?.signal;
+      const output = await callS3(
+        () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal }),
+        signal,
+      );
       if (!output) return null;
       if (output.ContentEncoding) throw new UploadError("type_mismatch");
       if (output.ContentLength === undefined) throw new UploadError("unavailable");
       return { type: output.ContentType ?? null, bytes: output.ContentLength };
     },
 
-    read: (key, { maxBytes }) =>
+    read: (key, { maxBytes, signal }) =>
       callS3(async () => {
         try {
           const output = await client.send(
             new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes - 1}` }),
+            { abortSignal: signal },
           );
-          return await readStart(output, maxBytes);
+          return await readStart(output, maxBytes, signal);
         } catch (error) {
           if (statusOf(error) === 416) return { type: null, bytes: 0, data: new Uint8Array() };
           throw error;
         }
-      }),
+      }, signal),
 
     async delete(key) {
       await callS3(() => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })));

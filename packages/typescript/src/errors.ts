@@ -33,12 +33,27 @@ export class UploadError extends Error {
   }
 }
 
-/** Runs a call to a store. The original error can name the bucket, so the new one does not carry it. */
-export async function callStore<T>(call: () => Promise<T>): Promise<T> {
+/** The original error can name the bucket, so the new one does not carry it. */
+const unavailable = (error: unknown) =>
+  new UploadError("unavailable", { reason: error instanceof Error ? error.name : null });
+
+export function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw unavailable(signal.reason);
+}
+
+/** Runs a call to a store. An abort ends the wait, also when the store ignores the signal. */
+export async function callStore<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  throwIfAborted(signal);
+  let stop = () => {};
   try {
-    return await call();
+    return await new Promise<T>((resolve, reject) => {
+      stop = () => reject(unavailable(signal?.reason));
+      signal?.addEventListener("abort", stop, { once: true });
+      Promise.resolve(call()).then(resolve, reject);
+    });
   } catch (error) {
-    if (error instanceof UploadError) throw error;
-    throw new UploadError("unavailable", { reason: error instanceof Error ? error.name : null });
+    throw error instanceof UploadError ? error : unavailable(error);
+  } finally {
+    signal?.removeEventListener("abort", stop);
   }
 }
