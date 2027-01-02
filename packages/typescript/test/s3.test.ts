@@ -136,6 +136,157 @@ test("status 403 is unavailable", async (t) => {
   await raises(store.delete("a"), "unavailable", "AccessDenied", 403);
 });
 
+type Entry = { details: { err: any; operation: string }; message: string };
+
+function recorder() {
+  const entries: Entry[] = [];
+  const logger = {
+    warn(details: Entry["details"], message: string) {
+      assert.equal(this, logger, "warn is called as a method");
+      entries.push({ details, message });
+    },
+  };
+  return { entries, logger };
+}
+
+test("the logger gets the original error of each failed call, once", async (t) => {
+  const server = await listen((request, response) => sendError(response, 403, "AccessDenied"));
+  t.after(server.close);
+  const { entries, logger } = recorder();
+  const store = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  const uploads = createUploads({ store, types: ["text/plain"], maxBytes: 100 });
+  const file = { key: "uploads/a", type: "text/plain", bytes: 10 };
+  await raises(uploads.check(file), "unavailable", /./, 403);
+  await raises(uploads.read(file), "unavailable", "AccessDenied", 403);
+  await raises(uploads.delete("uploads/a"), "unavailable", "AccessDenied", 403);
+  assert.deepEqual(entries.map(({ details }) => details.operation), ["head", "read", "delete"]);
+  for (const { details, message } of entries) {
+    assert.equal(message, "File storage failed");
+    assert(details.err instanceof Error && !(details.err instanceof UploadError));
+    assert.equal((details.err as any).$metadata.httpStatusCode, 403);
+    assert.match(details.err.stack!, /@aws-sdk/);
+  }
+  assert.equal(entries[1]!.details.err.name, "AccessDenied");
+});
+
+test("the logger gets an error in signing and one in the middle of a body", async (t) => {
+  const { entries, logger } = recorder();
+  const client = makeClient("https://storage.example", {
+    credentials: async () => {
+      const cause = Object.assign(new TypeError("the reason"), { token: "secret-token" });
+      throw new Error("no credentials", { cause });
+    },
+  });
+  const signer = s3Store({ client, bucket, logger });
+  await raises(signer.presignPut("a", put), "unavailable", /./);
+  await raises(signer.presignGet("a", { expiresIn: 60 }), "unavailable", /./);
+  const server = await listen((_request, response) => {
+    response.writeHead(206, { "content-length": 10, "content-range": "bytes 0-9/10" });
+    response.write("abc", () => response.destroy());
+  });
+  t.after(server.close);
+  const reader = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  await raises(reader.read("a", { maxBytes: 10 }), "unavailable", /./);
+  assert.deepEqual(entries.map(({ details }) => details.operation), ["presignPut", "presignGet", "read"]);
+  assert.equal(entries[0]!.details.err.message, "no credentials");
+  assert.equal(entries[0]!.details.err.cause.message, "the reason");
+  assert(!inspect(entries, { depth: 9, showHidden: true }).includes("secret-token"));
+});
+
+test("a missing file, a refused file and an abort are not logged", async (t) => {
+  let status = 404;
+  const server = await listen((_request, response) => {
+    if (status === 0) return; // no reply
+    if (status === 200) return response.writeHead(200, { "content-length": 2, "content-encoding": "gzip" }).end("ab");
+    sendError(response, status, status === 404 ? "NoSuchKey" : "InvalidRange");
+  });
+  t.after(server.close);
+  const { entries, logger } = recorder();
+  const store = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  assert.equal(await store.head("a"), null);
+  assert.equal(await store.read("a", { maxBytes: 10 }), null);
+  await store.delete("a");
+  status = 416;
+  assert.equal((await store.read("a", { maxBytes: 10 }))?.bytes, 0);
+  status = 200;
+  await raises(store.head("a"), "type_mismatch", null);
+  await raises(store.read("a", { maxBytes: 10 }), "type_mismatch", null);
+  status = 0;
+  await raises(store.read("a", { maxBytes: 10, signal: AbortSignal.timeout(50) }), "unavailable", "TimeoutError");
+  await wait(50);
+  assert.deepEqual(entries, []);
+});
+
+test("the logger never gets the request that S3 repeats in an error", async (t) => {
+  const secrets = { AWSAccessKeyId: "secret-id", StringToSign: "secret-string", SignatureProvided: "secret-signature" };
+  const fields = { ...secrets, CanonicalRequest: "x-amz-security-token:secret-token", "Token-0": "secret-token" };
+  const body = Object.entries(fields).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
+  const server = await listen((_request, response) => {
+    response.writeHead(403, { "content-type": "application/xml", "x-amz-request-id": "request-1" });
+    response.end(`<Error><Code>SignatureDoesNotMatch</Code><Message>It does not match.</Message>${body}</Error>`);
+  });
+  t.after(server.close);
+  const { entries, logger } = recorder();
+  const store = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "SignatureDoesNotMatch", 403);
+  const text = inspect(entries, { depth: 9, showHidden: true });
+  assert.match(text, /It does not match/);
+  assert.match(text, /request-1/);
+  assert(!text.includes("secret-"), text);
+});
+
+test("the logger gets an error that readAndDelete reports in undeleted", async (t) => {
+  const server = await listen((request, response) => {
+    if (request.method === "DELETE") return sendError(response, 403, "AccessDenied");
+    response.writeHead(200, { "content-type": "text/plain", "content-length": 2 }).end("ab");
+  });
+  t.after(server.close);
+  const { entries, logger } = recorder();
+  const store = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  const uploads = createUploads({ store, types: ["text/plain"], maxBytes: 100 });
+  assert.deepEqual((await uploads.readAndDelete([{ key: "uploads/a" }])).undeleted, ["uploads/a"]);
+  assert.deepEqual(entries.map(({ details }) => details.operation), ["delete"]);
+});
+
+test("the logger gets every address that Node.js tried, and no value that is not an error", async () => {
+  const { entries, logger } = recorder();
+  const tried = ["::1:1", "127.0.0.1:1"].map((address) => new Error(`connect ECONNREFUSED ${address}`));
+  const circular = new Error("circular");
+  circular.cause = circular;
+  for (const [raised, reason, message] of [
+    [Object.assign(new AggregateError(tried), { code: "ECONNREFUSED" }), "ECONNREFUSED", /::1:1; connect .*127/],
+    [circular, "Error", /^circular$/],
+    [{ token: "secret" }, null, /of type object/],
+    [new TypeError('Headers.append: "secret\nline" is an invalid header value.'), "TypeError", /: invalid header value/],
+  ] as const) {
+    const client = { ...makeClient("http://127.0.0.1:1"), send: () => Promise.reject(raised) } as unknown as S3Client;
+    await raises(s3Store({ client, bucket, logger }).head("a"), "unavailable", reason);
+    assert.match(entries.at(-1)!.details.err.message, message);
+  }
+  assert.equal(entries[0]!.details.err.code, "ECONNREFUSED");
+  assert.equal(entries.length, 4);
+  assert(!inspect(entries, { depth: 9, showHidden: true }).includes("secret"));
+});
+
+test("a logger that fails does not change the error", async (t) => {
+  const server = await listen((_request, response) => sendError(response, 403, "AccessDenied"));
+  t.after(server.close);
+  const logger = {
+    warn() {
+      throw new TypeError("the logger fails");
+    },
+  };
+  const store = s3Store({ client: makeClient(server.endpoint), bucket, logger });
+  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "AccessDenied", 403);
+});
+
+test("console is a logger", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const store = s3Store({ client: makeClient("http://127.0.0.1:1"), bucket, logger: console });
+  await raises(store.head("a"), "unavailable", "ECONNREFUSED");
+  assert.equal(warn.mock.callCount(), 1);
+});
+
 test("status 416 is an empty object", async (t) => {
   const store = await storeFor(t, (_request, response) => sendError(response, 416, "InvalidRange"));
   assert.deepEqual(await store.read("a", { maxBytes: 10 }), { type: null, bytes: 0, data: new Uint8Array() });

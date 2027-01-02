@@ -53,7 +53,10 @@ class UploadError extends Error {
 }
 function contentDisposition(filename?: string): string;              // for people who write a store
 
-function s3Store(options: { client: S3Client; bucket: string }): ObjectStore;       // object-uploads/s3
+function s3Store(options: {                                           // object-uploads/s3
+  client: S3Client; bucket: string;
+  logger?: { warn(details: { err: unknown; operation: keyof ObjectStore }, message: string): void }; // default: none
+}): ObjectStore;
 function memoryStore(options?: { now?: () => number }): ObjectStore & { send: Send }; // object-uploads/memory; now in ms
 type Send = (url: string, request: { method: string; headers: Record<string, string>; body?: Uint8Array })
   => Promise<{ status: number; headers: Record<string, string>; body: Uint8Array }>;
@@ -152,7 +155,7 @@ Every error is an `UploadError`. Its message is fixed text for its code and may 
 | `type_mismatch` | the stored type or the content is not the expected type | 400 |
 | `unavailable` | storage failed, timed out, refused access, was cancelled by `signal` or sent the wrong number of bytes, or there are no credentials to sign with | 503 |
 
-Anything a store raises that is not an `UploadError` becomes `unavailable`. The original error can name the bucket, so it is not attached: no `cause`, `__cause__` or `__context__`. `reason` keeps the service's error code, or else the error's class name, if it matches `^[A-Za-z0-9_.]{1,64}$`. In TypeScript a plain `Error` with a `code`, which is how Node.js reports a network failure, gives that code, such as `ECONNREFUSED`. `reason` is for logs, and is null for other codes, also when a store sets it.
+Anything a store raises that is not an `UploadError` becomes `unavailable`. The original error can name the bucket, so it is not attached: no `cause`, `__cause__` or `__context__`. `reason` keeps the service's error code, or else the error's class name, if it matches `^[A-Za-z0-9_.]{1,64}$`. In TypeScript a plain `Error` or an `AggregateError` with a `code`, which is how Node.js reports a network failure, gives that code, such as `ECONNREFUSED`. `reason` is for logs, and is null for other codes, also when a store sets it.
 
 Two more fields say what happened. They are null for every other code and for a value that is not a whole number in range:
 
@@ -160,6 +163,15 @@ Two more fields say what happened. They are null for every other code and for a 
 - `storedBytes`, with `size_mismatch` and `too_large`: the size of the stored file that was refused. Null if the size in the request was refused, as no file was looked at.
 
 For a store you write, `storageStatus` is taken from an error that has it where the AWS SDK (`$metadata.httpStatusCode`) or boto3 (`response["ResponseMetadata"]["HTTPStatusCode"]`) puts it.
+
+## Logs
+
+`s3Store` tells the app's log about each error of the storage client that becomes `unavailable`, once, as a warning. That includes one that `readAndDelete` reports in `undeleted`. Not logged: a missing object, a refused file, a call that the app's own `signal` stopped, and a reply that the package itself found wrong, which has no original error. A store you write logs its own errors.
+
+The text can name the bucket, the key, the address of the storage service and the AWS role. It is for the app's log only. S3 repeats the request in some errors, with its signature and session token, so the error is never logged as it is. The fields that can hold those are left out, but the message is as the storage client or the app's credential provider wrote it. A credential helper that prints a secret when it fails puts it in the log. A logger that fails does not change the `UploadError`.
+
+- **TypeScript:** only with a `logger`, which fits `console`, pino and Fastify's logger. The message is `File storage failed`. `details` has the store's method as `operation`, and as `err` a copy of the error with only its name, message, stack, `code`, `cause` and `$metadata`, which has the request id. If Node.js tried more than one address, the message has the error of each. A header value that `fetch` refused is cut out.
+- **Python:** the logger `object_uploads` of the standard `logging`. The message has the store's method, the type and message of the error, and the request id. A header value that Python refused, a reply that could not be parsed and the query of an address are cut out. There is no traceback. The logger has a `NullHandler`, so an app that did not set up logging prints nothing.
 
 ## What the links do not do
 

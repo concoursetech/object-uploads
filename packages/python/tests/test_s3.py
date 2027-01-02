@@ -1,4 +1,7 @@
+import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -9,9 +12,10 @@ from urllib.parse import parse_qs, urlsplit
 import boto3
 import pytest
 from botocore.config import Config
+from botocore.parsers import create_parser
 
 from fake_s3 import ACCESS_KEY, BUCKET, SECRET_KEY, FakeS3, Handler, fake_s3
-from object_uploads import ObjectInfo, ObjectStart, ObjectStore, UploadError, create_uploads
+from object_uploads import FileRef, ObjectInfo, ObjectStart, ObjectStore, UploadError, create_uploads
 from object_uploads.s3 import s3_store
 from object_uploads.testing import CONFORMANCE_CASES, ConformanceCase, run_conformance_case
 
@@ -169,6 +173,139 @@ def test_refused_access_and_server_errors(server: FakeS3, store: ObjectStore, st
     assert unavailable(lambda: store.head(KEY), status) == str(status)
     assert unavailable(lambda: store.read(KEY, max_bytes=5), status) == "SomeCode"
     assert unavailable(lambda: store.delete(KEY), status) == "SomeCode"
+
+
+def test_each_failed_call_logs_one_line(server: FakeS3, store: ObjectStore, caplog: pytest.LogCaptureFixture) -> None:
+    server.reply = lambda handler: handler.answer(
+        403,
+        {"Content-Type": "application/xml", "x-amz-request-id": "request-1"},
+        b"<Error><Code>AccessDenied</Code><Message>No access</Message><Token>secret</Token></Error>",
+    )
+    uploads = create_uploads(store=store, types=["text/plain"], max_bytes=100)
+    unavailable(lambda: uploads.check(KEY, type="text/plain", bytes=5), 403)
+    unavailable(lambda: uploads.read(KEY), 403)
+    unavailable(lambda: uploads.delete(KEY), 403)
+    assert [(record.name, record.levelname, record.exc_info) for record in caplog.records] == [
+        ("object_uploads", "WARNING", None)
+    ] * 3
+    head, read, delete = (record.getMessage() for record in caplog.records)
+    assert head.startswith("File storage failed: head: ClientError: An error occurred (403)")
+    assert read.startswith("File storage failed: read: AccessDenied: An error occurred (AccessDenied)")
+    assert read.endswith("No access (request id request-1)")
+    assert delete.startswith("File storage failed: delete: AccessDenied: ")
+    assert "secret" not in caplog.text
+
+
+def test_a_file_that_is_read_and_not_deleted_is_logged(
+    server: FakeS3, store: ObjectStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    def reply(handler: Handler) -> None:
+        if handler.command == "DELETE":
+            handler.fail(403, "AccessDenied")
+        else:
+            handler.answer(200, {"Content-Type": "text/plain"}, b"ab")
+
+    server.reply = reply
+    uploads = create_uploads(store=store, types=["text/plain"], max_bytes=100)
+    assert uploads.read_and_delete([FileRef(key=KEY)]).undeleted == [KEY]
+    assert len(caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    ("settings", "config"),
+    [
+        ({"aws_session_token": "secret-token\n"}, {}),
+        ({"aws_access_key_id": "secret-id\n"}, {}),
+        ({"aws_access_key_id": "secret-id", "aws_session_token": "secret-token"}, {"signature_version": "s3v4-query"}),
+    ],
+)
+def test_the_log_holds_no_credentials(
+    settings: dict[str, str], config: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    client = boto3.client(
+        "s3",
+        endpoint_url="http://127.0.0.1:1",
+        region_name="us-east-1",
+        config=Config(**{"signature_version": "s3v4", "retries": {"total_max_attempts": 1}, **config}),
+        **{"aws_access_key_id": "id", "aws_secret_access_key": "secret-key", **settings},
+    )
+    store = s3_store(client=client, bucket=BUCKET)
+    for call in (lambda: store.head(KEY), lambda: store.read(KEY, max_bytes=5), lambda: store.delete(KEY)):
+        unavailable(call)
+    assert len(caplog.records) == 3
+    assert "secret" not in caplog.text
+    assert "Signature=" not in caplog.text
+
+
+def test_the_log_does_not_repeat_a_reply_that_cannot_be_parsed(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The client can get its credentials from STS in the middle of any call. STS uses the query protocol.
+    reply = {"status_code": 200, "headers": {}, "body": b"<AssumeRoleResponse><SessionToken>secret"}
+    client = make_client("http://127.0.0.1:1")
+    monkeypatch.setattr(client, "head_object", lambda **_: create_parser("query").parse(reply, None))
+    store = s3_store(client=client, bucket=BUCKET)
+    assert unavailable(lambda: store.head(KEY)) == "ResponseParserError"
+    assert "invalid XML received" in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_a_reply_with_no_length_is_unavailable_and_not_logged(
+    server: FakeS3, store: ObjectStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    def reply(handler: Handler) -> None:
+        handler.close_connection = True
+        handler.send_response(200)
+        handler.end_headers()
+
+    server.reply = reply
+    assert unavailable(lambda: store.head(KEY), 200) is None
+    assert unavailable(lambda: store.read(KEY, max_bytes=5), 200) is None
+    assert caplog.records == []
+
+
+def test_a_logging_filter_that_fails_does_not_change_the_error(server: FakeS3, store: ObjectStore) -> None:
+    def broken(record: logging.LogRecord) -> bool:
+        raise TypeError("the filter fails")
+
+    server.reply = lambda handler: handler.fail(403, "AccessDenied")
+    logger = logging.getLogger("object_uploads")
+    logger.addFilter(broken)
+    try:
+        assert unavailable(lambda: store.read(KEY, max_bytes=5), 403) == "AccessDenied"
+    finally:
+        logger.removeFilter(broken)
+
+
+def test_a_missing_file_and_a_refused_file_are_not_logged(
+    server: FakeS3, store: ObjectStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    server.reply = lambda handler: handler.fail(404, "NoSuchKey")
+    assert store.head(KEY) is None
+    assert store.read(KEY, max_bytes=5) is None
+    store.delete(KEY)
+    server.reply = lambda handler: handler.answer(200, {"Content-Encoding": "gzip"}, b"ab")
+    with pytest.raises(UploadError):
+        store.head(KEY)
+    with pytest.raises(UploadError):
+        store.read(KEY, max_bytes=5)
+    assert caplog.records == []
+
+
+def test_an_app_without_logging_prints_nothing() -> None:
+    code = (
+        "import boto3\n"
+        "from botocore.config import Config\n"
+        "from object_uploads import UploadError\n"
+        "from object_uploads.s3 import s3_store\n"
+        "config = Config(signature_version='s3v4', retries={'total_max_attempts': 1})\n"
+        "client = boto3.client('s3', endpoint_url='http://127.0.0.1:1', region_name='us-east-1', config=config,\n"
+        "                      aws_access_key_id='id', aws_secret_access_key='key')\n"
+        "try: s3_store(client=client, bucket='bucket').delete('a')\n"
+        "except UploadError as error: print(error.reason)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert (done.stdout, done.stderr) == ("EndpointConnectionError\n", "")
 
 
 def test_a_refused_connection() -> None:

@@ -52,9 +52,12 @@ export class UploadError extends Error {
   }
 }
 
-/** A network error of Node.js is a plain `Error` with its cause in `code`, such as ECONNREFUSED. */
+/**
+ * A network error of Node.js has its cause in `code`, such as ECONNREFUSED. It is a plain `Error`, or an
+ * `AggregateError` when Node.js tried more than one address.
+ */
 const reasonOf = (error: Error & { code?: unknown }) =>
-  error.name === "Error" && typeof error.code === "string" ? error.code : error.name;
+  ["Error", "AggregateError"].includes(error.name) && typeof error.code === "string" ? error.code : error.name;
 
 /** The original error can name the bucket, so the new one does not carry it. */
 const unavailable = (error: unknown, storageStatus?: number) =>
@@ -63,6 +66,24 @@ const unavailable = (error: unknown, storageStatus?: number) =>
 /** The HTTP status in an error or a reply of the AWS SDK. */
 export const statusOf = (value: unknown): number | undefined =>
   (value as { $metadata?: { httpStatusCode?: number } } | null | undefined)?.$metadata?.httpStatusCode;
+
+/** Fetch repeats a header that it refuses to send, such as a token with a line break in it. */
+const withoutHeader = (text: string) => text.replace(/"[^"]*" is an invalid header value/g, "invalid header value");
+
+/**
+ * What may go to a log. S3 repeats the request in some errors, with its signature and session token, and the AWS SDK
+ * puts every field of the reply on the error. So this copies the fields that are safe and leaves out the rest.
+ */
+export function forLog(error: unknown, depth = 3): Error {
+  if (!(error instanceof Error)) return new Error(`The storage client raised a value of type ${typeof error}.`);
+  const { name, message, stack, cause, code, errors, $metadata } = error as Error & Record<string, unknown>;
+  // Node.js leaves the message empty when it tried more than one address, and has one error for each.
+  const text = message || (Array.isArray(errors) ? errors.map((each) => each?.message).join("; ") : "");
+  const copy = new Error(withoutHeader(text), cause instanceof Error && depth > 0 ? { cause: forLog(cause, depth - 1) } : undefined);
+  copy.name = name;
+  copy.stack = withoutHeader(stack ?? "");
+  return Object.assign(copy, code !== undefined && { code }, $metadata !== undefined && { $metadata });
+}
 
 export function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw unavailable(signal.reason);

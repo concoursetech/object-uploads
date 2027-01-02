@@ -8,21 +8,19 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { contentDisposition } from "./content-disposition.js";
-import { callStore, statusOf, UploadError } from "./errors.js";
+import { callStore, forLog, statusOf, UploadError } from "./errors.js";
 import type { ObjectStart, ObjectStore } from "./store.js";
 
 const SIGNED_HEADERS = ["content-length", "content-type", "host", "if-none-match"];
 
 /** Gives null when there is no such object. */
-function callS3<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T | null> {
-  return callStore(async () => {
-    try {
-      return await call();
-    } catch (error) {
-      if (statusOf(error) === 404 && (error as Error).name !== "NoSuchBucket") return null;
-      throw error;
-    }
-  }, signal);
+async function orNull<T>(call: () => Promise<T>): Promise<T | null> {
+  try {
+    return await call();
+  } catch (error) {
+    if (statusOf(error) === 404 && (error as Error).name !== "NoSuchBucket") return null;
+    throw error;
+  }
 }
 
 function checkUploadLink(url: string): void {
@@ -75,7 +73,37 @@ async function readStart(
 }
 
 /** Set timeouts and retries on `client`. */
-export function s3Store({ client, bucket }: { client: S3Client; bucket: string }): ObjectStore {
+export function s3Store({
+  client,
+  bucket,
+  logger,
+}: {
+  client: S3Client;
+  bucket: string;
+  /**
+   * Gets a warning each time storage fails. `err` is a copy of the original error, which an `UploadError` does not
+   * carry, without the fields that can hold a signature or token. Its message is as the client wrote it, and can name
+   * the bucket and key. Takes `console`, pino and the logger of Fastify. By default nothing is logged.
+   */
+  logger?: { warn(details: { err: unknown; operation: keyof ObjectStore }, message: string): void };
+}): ObjectStore {
+  const callS3 = <T>(operation: keyof ObjectStore, call: () => Promise<T>, signal?: AbortSignal): Promise<T> =>
+    callStore(async () => {
+      try {
+        return await call();
+      } catch (error) {
+        // After an abort the app knows why the call stopped.
+        if (!(error instanceof UploadError) && !signal?.aborted) {
+          try {
+            logger?.warn({ err: forLog(error), operation }, "File storage failed");
+          } catch {
+            // The app gets the error from storage, also when its logger fails.
+          }
+        }
+        throw error;
+      }
+    }, signal);
+
   // By default the SDK puts the checksum of an empty body in the link, and storage then refuses the file.
   const uploadSigner: S3Client = Object.create(client, {
     config: { value: { ...client.config, requestChecksumCalculation: async () => "WHEN_REQUIRED" } },
@@ -83,7 +111,7 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
 
   return {
     presignPut: (key, { type, bytes, expiresIn }) =>
-      callStore(async () => {
+      callS3("presignPut", async () => {
         const url = await getSignedUrl(
           uploadSigner,
           new PutObjectCommand({
@@ -100,7 +128,7 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
       }),
 
     presignGet: (key, { expiresIn, filename }) =>
-      callStore(() =>
+      callS3("presignGet", () =>
         getSignedUrl(
           client,
           new GetObjectCommand({
@@ -115,7 +143,8 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
     async head(key, options) {
       const signal = options?.signal;
       const output = await callS3(
-        () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal }),
+        "head",
+        () => orNull(() => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }), { abortSignal: signal })),
         signal,
       );
       if (!output) return null;
@@ -125,21 +154,26 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
     },
 
     read: (key, { maxBytes, signal }) =>
-      callS3(async () => {
-        try {
-          const output = await client.send(
-            new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes - 1}` }),
-            { abortSignal: signal },
-          );
-          return await readStart(output, maxBytes, signal);
-        } catch (error) {
-          if (statusOf(error) === 416) return { type: null, bytes: 0, data: new Uint8Array() };
-          throw error;
-        }
-      }, signal),
+      callS3(
+        "read",
+        async () => {
+          try {
+            const output = await orNull(() =>
+              client.send(new GetObjectCommand({ Bucket: bucket, Key: key, Range: `bytes=0-${maxBytes - 1}` }), {
+                abortSignal: signal,
+              }),
+            );
+            return output && (await readStart(output, maxBytes, signal));
+          } catch (error) {
+            if (statusOf(error) === 416) return { type: null, bytes: 0, data: new Uint8Array() };
+            throw error;
+          }
+        },
+        signal,
+      ),
 
     async delete(key) {
-      await callS3(() => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })));
+      await callS3("delete", () => orNull(() => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))));
     },
   };
 }

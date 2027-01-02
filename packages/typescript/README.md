@@ -39,6 +39,8 @@ await uploads.check(file, { signal: AbortSignal.timeout(5_000) });
 
 Every error is an `UploadError` with a `code`. With the code `unavailable`, `reason` and `storageStatus` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `storedBytes` is the size of the stored file that was refused.
 
+An `UploadError` does not carry the original error, which can name the bucket. To log it, pass a `logger` to `s3Store`, such as `console`, pino or Fastify's `app.log`. It gets a warning with a copy of that error each time storage fails, without the fields that can hold a signature or token. Its message is as the client wrote it, so treat the log as private.
+
 - A link is a password until it expires. Do not log it.
 - The app decides who may upload, read or delete. Do not act on a key from a client unless you know that it is that client's.
 - A passed check is not proof that a file is valid or safe.
