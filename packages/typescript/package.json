@@ -1,6 +1,6 @@
 {
   "name": "object-uploads",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Upload files straight to object storage with a signed link, then check them on the server.",
   "license": "MIT",
   "homepage": "https://github.com/concoursetech/object-uploads#readme",
