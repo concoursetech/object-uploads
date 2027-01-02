@@ -5,7 +5,7 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
-from ._errors import UploadError, only_upload_errors
+from ._errors import UploadError, only_upload_errors, status_of
 from ._types import ObjectInfo, ObjectStart, ObjectStore, UploadLink
 from ._uploads import content_disposition
 
@@ -74,7 +74,7 @@ class _S3Store:
         except self._client.exceptions.ClientError as error:
             if _is_missing(error):
                 return None
-            if _status(error.response) == 416:
+            if status_of(error.response) == 416:
                 return ObjectStart(type=None, bytes=0, data=b"")
             raise
         with closing(reply["Body"]) as body:
@@ -86,7 +86,7 @@ class _S3Store:
                 chunks.append(chunk)
                 missing -= len(chunk)
         if missing > 0:
-            raise UploadError("unavailable")
+            raise UploadError("unavailable", storage_status=status_of(reply))
         return ObjectStart(type=reply.get("ContentType"), bytes=size, data=b"".join(chunks))
 
     @only_upload_errors
@@ -106,13 +106,8 @@ def _enforces_the_rules(url: str) -> bool:
     )
 
 
-def _status(response: Any) -> int | None:
-    status: int | None = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-    return status
-
-
 def _is_missing(error: Any) -> bool:
-    return _status(error.response) == 404 and error.response.get("Error", {}).get("Code") != "NoSuchBucket"
+    return status_of(error.response) == 404 and error.response.get("Error", {}).get("Code") != "NoSuchBucket"
 
 
 def _refuse_encoding(reply: Any) -> None:
@@ -121,9 +116,9 @@ def _refuse_encoding(reply: Any) -> None:
 
 
 def _full_size(reply: Any) -> int:
-    if "ContentRange" not in reply and _status(reply) != 206:
+    if "ContentRange" not in reply and status_of(reply) != 206:
         return int(reply["ContentLength"])
     match = re.fullmatch(r"bytes 0-\d+/(\d+)", reply.get("ContentRange", ""))
     if match is None:
-        raise UploadError("unavailable")
+        raise UploadError("unavailable", storage_status=status_of(reply))
     return int(match[1])

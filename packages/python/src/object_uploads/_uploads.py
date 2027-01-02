@@ -158,9 +158,9 @@ class Uploads:
 
     def _check_info(self, info: ObjectInfo, type: str | None, bytes: int | None) -> FileType:
         if info.bytes == 0 or (bytes is not None and info.bytes != bytes):
-            raise UploadError("size_mismatch")
+            raise UploadError("size_mismatch", stored_bytes=info.bytes)
         if info.bytes > self._max_bytes:
-            raise UploadError("too_large", max_bytes=self._max_bytes)
+            raise UploadError("too_large", max_bytes=self._max_bytes, stored_bytes=info.bytes)
         if type is not None and info.type != type:
             raise UploadError("type_mismatch")
         if info.type not in self._types:

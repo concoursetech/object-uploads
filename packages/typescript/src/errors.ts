@@ -11,15 +11,31 @@ const messages = {
 
 export type UploadErrorCode = keyof typeof messages;
 
+const isWhole = (value: unknown, least: number, most: number): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= least && (value as number) <= most;
+
 /** `message` never holds a bucket, key or link. `reason` is for logs. */
 export class UploadError extends Error {
   readonly code: UploadErrorCode;
   /** With the code `unavailable`: the error code of the storage service, or the class name of the error. */
   readonly reason: string | null;
+  /**
+   * With the code `unavailable`: the HTTP status of the storage service's reply, if there was one. It is not named
+   * `status`, as Express, Koa and Fastify would answer the client with it.
+   */
+  readonly storageStatus: number | null;
+  /** With the codes `size_mismatch` and `too_large`: the size of the stored file, if that is what was refused. */
+  readonly storedBytes: number | null;
 
   constructor(
     code: UploadErrorCode,
-    details: { reason?: unknown; maxBytes?: number; types?: readonly string[] } = {},
+    details: {
+      reason?: unknown;
+      storageStatus?: number;
+      maxBytes?: number;
+      storedBytes?: number;
+      types?: readonly string[];
+    } = {},
   ) {
     let message = messages[code];
     if (details.maxBytes !== undefined) message += ` The limit is ${details.maxBytes} bytes.`;
@@ -27,15 +43,26 @@ export class UploadError extends Error {
     super(message);
     this.name = "UploadError";
     this.code = code;
-    const { reason } = details;
+    const { reason, storageStatus, storedBytes } = details;
     this.reason =
       code === "unavailable" && typeof reason === "string" && /^[A-Za-z0-9_.]{1,64}$/.test(reason) ? reason : null;
+    this.storageStatus = code === "unavailable" && isWhole(storageStatus, 100, 599) ? storageStatus : null;
+    this.storedBytes =
+      (code === "size_mismatch" || code === "too_large") && isWhole(storedBytes, 0, Infinity) ? storedBytes : null;
   }
 }
 
+/** A network error of Node.js is a plain `Error` with its cause in `code`, such as ECONNREFUSED. */
+const reasonOf = (error: Error & { code?: unknown }) =>
+  error.name === "Error" && typeof error.code === "string" ? error.code : error.name;
+
 /** The original error can name the bucket, so the new one does not carry it. */
-const unavailable = (error: unknown) =>
-  new UploadError("unavailable", { reason: error instanceof Error ? error.name : null });
+const unavailable = (error: unknown, storageStatus?: number) =>
+  new UploadError("unavailable", { reason: error instanceof Error ? reasonOf(error) : null, storageStatus });
+
+/** The HTTP status in an error or a reply of the AWS SDK. */
+export const statusOf = (value: unknown): number | undefined =>
+  (value as { $metadata?: { httpStatusCode?: number } } | null | undefined)?.$metadata?.httpStatusCode;
 
 export function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw unavailable(signal.reason);
@@ -52,7 +79,7 @@ export async function callStore<T>(call: () => Promise<T>, signal?: AbortSignal)
       Promise.resolve(call()).then(resolve, reject);
     });
   } catch (error) {
-    throw error instanceof UploadError ? error : unavailable(error);
+    throw error instanceof UploadError ? error : unavailable(error, statusOf(error));
   } finally {
     signal?.removeEventListener("abort", stop);
   }

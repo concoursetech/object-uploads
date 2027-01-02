@@ -234,7 +234,7 @@ async function runOnce(testCase: ConformanceCase, each: unknown, options: RunOpt
           if (!(raised instanceof UploadError)) throw new Error(`It did not raise an UploadError ${code}`, { cause: raised });
           expectMatch(raised.code, code, "code");
         }
-        if (expected !== undefined) expectMatch(result, expected, "result");
+        if (expected !== undefined) expectMatch(raised ?? result, expected, raised ? "error" : "result");
         if (save !== undefined) saved[save as string] = result;
       } catch (error) {
         const reason = error instanceof UploadError && error.reason ? ` (${error.reason})` : "";

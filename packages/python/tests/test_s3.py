@@ -52,11 +52,12 @@ def store(server: FakeS3) -> ObjectStore:
     return s3_store(client=make_client(server.url), bucket=BUCKET)
 
 
-def unavailable(call: Callable[[], object]) -> str | None:
+def unavailable(call: Callable[[], object], status: int | None = None) -> str | None:
     with pytest.raises(UploadError) as caught:
         call()
     error = caught.value
     assert error.code == "unavailable"
+    assert error.storage_status == status
     assert error.__cause__ is None
     assert error.__context__ is None
     assert not any(secret in str(error) + repr(error) for secret in (BUCKET, KEY, "127.0.0.1"))
@@ -152,8 +153,8 @@ def test_a_404_on_delete_is_a_missing_object(server: FakeS3, store: ObjectStore)
 def test_a_missing_bucket_is_unavailable_except_to_head_which_cannot_see_it(server: FakeS3) -> None:
     store = s3_store(client=make_client(server.url), bucket=BUCKET + "-2")
     assert store.head(KEY) is None
-    assert unavailable(lambda: store.read(KEY, max_bytes=5)) == "NoSuchBucket"
-    assert unavailable(lambda: store.delete(KEY)) == "NoSuchBucket"
+    assert unavailable(lambda: store.read(KEY, max_bytes=5), 404) == "NoSuchBucket"
+    assert unavailable(lambda: store.delete(KEY), 404) == "NoSuchBucket"
 
 
 def test_an_empty_object(server: FakeS3, store: ObjectStore) -> None:
@@ -165,9 +166,9 @@ def test_an_empty_object(server: FakeS3, store: ObjectStore) -> None:
 @pytest.mark.parametrize("status", [403, 500])
 def test_refused_access_and_server_errors(server: FakeS3, store: ObjectStore, status: int) -> None:
     server.reply = lambda handler: handler.fail(status, "SomeCode")
-    assert unavailable(lambda: store.head(KEY)) == str(status)
-    assert unavailable(lambda: store.read(KEY, max_bytes=5)) == "SomeCode"
-    assert unavailable(lambda: store.delete(KEY)) == "SomeCode"
+    assert unavailable(lambda: store.head(KEY), status) == str(status)
+    assert unavailable(lambda: store.read(KEY, max_bytes=5), status) == "SomeCode"
+    assert unavailable(lambda: store.delete(KEY), status) == "SomeCode"
 
 
 def test_a_refused_connection() -> None:
@@ -188,13 +189,13 @@ def test_a_body_that_is_cut_off(server: FakeS3, store: ObjectStore) -> None:
 
 def test_a_reply_that_is_complete_but_short(server: FakeS3, store: ObjectStore) -> None:
     server.reply = lambda handler: handler.answer(206, {"Content-Range": "bytes 0-4/20"}, b"hello")
-    unavailable(lambda: store.read(KEY, max_bytes=100))
+    unavailable(lambda: store.read(KEY, max_bytes=100), 206)
 
 
 @pytest.mark.parametrize("headers", [{}, {"Content-Range": "bytes 0-4/*"}, {"Content-Range": "bytes 5-9/20"}])
 def test_a_partial_reply_without_a_usable_range(server: FakeS3, store: ObjectStore, headers: dict[str, str]) -> None:
     server.reply = lambda handler: handler.answer(206, headers, b"hello")
-    unavailable(lambda: store.read(KEY, max_bytes=5))
+    unavailable(lambda: store.read(KEY, max_bytes=5), 206)
 
 
 def test_timeouts(server: FakeS3) -> None:

@@ -11,7 +11,7 @@
     "'send' makes one HTTP request with no redirects: 'link' is a presignPut or requestUpload result, or a URL to GET. 'headers' are laid over the link's own, and null leaves one out. Its result is {outcome, headers, body}: outcome is 'ok' for status 200 to 299, 'refused' for 400 to 499 and 'failed' for the rest. Header names in the result are lower case.",
     "'fault' makes one later store call made by uploads go wrong: the call-th call to 'method', counted from this step. Kind 'error' raises the language's plain error with a message that holds the prefix. Kind 'short' drops the last byte of the data read. 'store.*' steps never fault.",
     "'wait' sleeps for 'seconds', or moves the clock of a store that lets a test set it. 'differ' passes when no two of its 'values' are equal.",
-    "'expect' is compared with the result: an object may have more fields than expected, a list may not have more entries, and null means null or None. 'error' is the code of the UploadError the step must raise. A step with neither only has to succeed.",
+    "'expect' is compared with the result: an object may have more fields than expected, a list may not have more entries, and null means null or None. 'error' is the code of the UploadError the step must raise, and 'expect' is then compared with that error. A step with neither only has to succeed.",
     "For every UploadError the runner also checks that its text form and its message hold neither the prefix nor the URL of any link the case made, and that it carries no other error."
   ],
   "options": {
@@ -188,7 +188,7 @@
         { "type": "image/png", "bytes": null, "code": "invalid_request" },
         { "type": "image/png", "bytes": 100001, "code": "too_large" }
       ],
-      "steps": [{ "do": "uploads.requestUpload", "type": "$each.type", "bytes": "$each.bytes", "error": "$each.code" }]
+      "steps": [{ "do": "uploads.requestUpload", "type": "$each.type", "bytes": "$each.bytes", "error": "$each.code", "expect": { "storedBytes": null, "storageStatus": null } }]
     },
     {
       "name": "uploads: a file of exactly the limit is allowed",
@@ -243,13 +243,13 @@
         { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 20, "error": "not_found" },
         { "do": "uploads.check", "key": "$keys.missing", "type": "text/plain", "bytes": 20, "error": "not_found" },
         { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
-        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 21, "error": "size_mismatch" },
-        { "do": "uploads.check", "key": "$up.key", "type": "text/csv", "bytes": 20, "error": "type_mismatch" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 21, "error": "size_mismatch", "expect": { "storedBytes": 20 } },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/csv", "bytes": 20, "error": "type_mismatch", "expect": { "storedBytes": null } },
         { "do": "uploads.check", "key": "$up.key", "type": "text/html", "bytes": 20, "error": "type_not_allowed" },
         { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 0, "error": "invalid_request" },
         { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": null, "error": "invalid_request" },
-        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 100001, "error": "too_large" },
-        { "do": "uploads.read", "key": "$up.key", "bytes": 21, "error": "size_mismatch" },
+        { "do": "uploads.check", "key": "$up.key", "type": "text/plain", "bytes": 100001, "error": "too_large", "expect": { "storedBytes": null } },
+        { "do": "uploads.read", "key": "$up.key", "bytes": 21, "error": "size_mismatch", "expect": { "storedBytes": 20 } },
         { "do": "uploads.read", "key": "$up.key", "type": "text/csv", "error": "type_mismatch" }
       ]
     },
@@ -268,7 +268,7 @@
         { "do": "uploads.requestUpload", "type": "text/plain", "bytes": 20, "save": "up" },
         { "do": "send", "link": "$up", "body": { "file": "textA" }, "expect": { "outcome": "ok" } },
         { "do": "uploads.create", "options": { "maxBytes": 19 } },
-        { "do": "uploads.read", "key": "$up.key", "error": "too_large" },
+        { "do": "uploads.read", "key": "$up.key", "error": "too_large", "expect": { "storedBytes": 20 } },
         { "do": "uploads.create", "options": { "types": ["image/png"] } },
         { "do": "uploads.read", "key": "$up.key", "error": "type_not_allowed" }
       ]

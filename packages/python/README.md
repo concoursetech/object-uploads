@@ -34,7 +34,7 @@ file = uploads.read(link.key, type="image/png", bytes=48_213)
 - `delete` removes a file.
 - `download_link` makes a signed link that always downloads.
 
-Every error is an `UploadError` with a `code`. For `unavailable`, `reason` can hold the service's error code.
+Every error is an `UploadError` with a `code`. With `unavailable`, `reason` and `storage_status` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `stored_bytes` is the size of the stored file that was refused.
 
 A content check compares the first bytes with the type. It is not proof that a file is valid or safe.
 

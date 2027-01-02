@@ -77,7 +77,7 @@ await uploads.check(file, { signal: AbortSignal.timeout(5_000) });
 
 Python has no equivalent, because boto3 cannot cancel a call. Set timeouts on the client instead.
 
-Every error is an `UploadError` with a `code`. The spec lists the [codes and the usual HTTP answers](docs/spec.md#errors).
+Every error is an `UploadError` with a `code`. With `unavailable`, `reason` and `storageStatus` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `storedBytes` is the size of the stored file that was refused. The spec lists the [codes and the usual HTTP answers](docs/spec.md#errors).
 
 ## What the link enforces
 
