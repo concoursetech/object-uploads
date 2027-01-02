@@ -177,6 +177,8 @@ class _Run:
             got = failure.code if isinstance(failure, UploadError) else failure
             if got != expected:
                 raise AssertionError(f"{label}: expected {expected}, got {got or 'no error'}") from failure
+            if "expect" in step:
+                self._compare(label, failure, self._resolve(step["expect"]))
             return
         if failure is not None:
             raise AssertionError(f"{label}: raised {failure}") from failure

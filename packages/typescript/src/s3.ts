@@ -8,13 +8,10 @@ import {
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { contentDisposition } from "./content-disposition.js";
-import { callStore, UploadError } from "./errors.js";
+import { callStore, statusOf, UploadError } from "./errors.js";
 import type { ObjectStart, ObjectStore } from "./store.js";
 
 const SIGNED_HEADERS = ["content-length", "content-type", "host", "if-none-match"];
-
-const statusOf = (error: unknown): number | undefined =>
-  (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode;
 
 /** Gives null when there is no such object. */
 function callS3<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T | null> {
@@ -52,7 +49,9 @@ async function readStart(
   const bytes = sizeOf(output);
   if (output.ContentEncoding || bytes === undefined) {
     body.destroy?.();
-    throw new UploadError(output.ContentEncoding ? "type_mismatch" : "unavailable");
+    throw new UploadError(output.ContentEncoding ? "type_mismatch" : "unavailable", {
+      storageStatus: statusOf(output),
+    });
   }
   const wanted = Math.min(maxBytes, bytes);
   const data = new Uint8Array(wanted);
@@ -71,7 +70,7 @@ async function readStart(
   } finally {
     signal?.removeEventListener("abort", stop);
   }
-  if (length < wanted) throw new UploadError("unavailable");
+  if (length < wanted) throw new UploadError("unavailable", { storageStatus: statusOf(output) });
   return { type: output.ContentType ?? null, bytes, data };
 }
 
@@ -121,7 +120,7 @@ export function s3Store({ client, bucket }: { client: S3Client; bucket: string }
       );
       if (!output) return null;
       if (output.ContentEncoding) throw new UploadError("type_mismatch");
-      if (output.ContentLength === undefined) throw new UploadError("unavailable");
+      if (output.ContentLength === undefined) throw new UploadError("unavailable", { storageStatus: statusOf(output) });
       return { type: output.ContentType ?? null, bytes: output.ContentLength };
     },
 

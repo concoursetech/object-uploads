@@ -37,7 +37,7 @@ await uploads.check({ key: upload.key, type: "image/png", bytes: 48_213 });
 await uploads.check(file, { signal: AbortSignal.timeout(5_000) });
 ```
 
-Every error is an `UploadError` with a `code`. With the code `unavailable`, `reason` has the error code of the storage service, for logs.
+Every error is an `UploadError` with a `code`. With the code `unavailable`, `reason` and `storageStatus` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `storedBytes` is the size of the stored file that was refused.
 
 - A link is a password until it expires. Do not log it.
 - The app decides who may upload, read or delete. Do not act on a key from a client unless you know that it is that client's.

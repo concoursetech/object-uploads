@@ -109,8 +109,11 @@ export function createUploads(options: {
   }
 
   function checkStored(stored: ObjectInfo, file: FileRef): FileType {
-    if (stored.bytes === 0 || stored.bytes !== (file.bytes ?? stored.bytes)) throw new UploadError("size_mismatch");
-    if (stored.bytes > maxBytes) throw new UploadError("too_large", { maxBytes });
+    const storedBytes = stored.bytes;
+    if (storedBytes === 0 || storedBytes !== (file.bytes ?? storedBytes)) {
+      throw new UploadError("size_mismatch", { storedBytes });
+    }
+    if (storedBytes > maxBytes) throw new UploadError("too_large", { maxBytes, storedBytes });
     if (stored.type !== (file.type ?? stored.type)) throw new UploadError("type_mismatch");
     if (!(types as (string | null)[]).includes(stored.type)) throw new UploadError("type_not_allowed", { types });
     return stored.type as FileType;

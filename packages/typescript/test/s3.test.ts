@@ -30,10 +30,16 @@ async function storeFor(t: TestContext, listener: RequestListener, config?: S3Cl
   return s3Store({ client: makeClient(server.endpoint, config), bucket });
 }
 
-function raises(call: Promise<unknown>, code: UploadErrorCode, reason: string | null | RegExp): Promise<void> {
+function raises(
+  call: Promise<unknown>,
+  code: UploadErrorCode,
+  reason: string | null | RegExp,
+  status: number | null = null,
+): Promise<void> {
   return assert.rejects(call, (error) => {
     assert(error instanceof UploadError);
     assert.equal(error.code, code);
+    assert.equal(error.storageStatus, status);
     if (reason instanceof RegExp) assert.match(error.reason ?? "", reason);
     else assert.equal(error.reason, reason);
     assert.equal(error.cause, undefined);
@@ -119,15 +125,15 @@ test("status 404 is a missing object, with any body", async (t) => {
 test("a missing bucket is unavailable, except to head, which cannot see it", async (t) => {
   const store = await storeFor(t, (_request, response) => sendError(response, 404, "NoSuchBucket"));
   assert.equal(await store.head("a"), null);
-  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "NoSuchBucket");
-  await raises(store.delete("a"), "unavailable", "NoSuchBucket");
+  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "NoSuchBucket", 404);
+  await raises(store.delete("a"), "unavailable", "NoSuchBucket", 404);
 });
 
 test("status 403 is unavailable", async (t) => {
   const store = await storeFor(t, (_request, response) => sendError(response, 403, "AccessDenied"));
-  await raises(store.head("a"), "unavailable", /./);
-  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "AccessDenied");
-  await raises(store.delete("a"), "unavailable", "AccessDenied");
+  await raises(store.head("a"), "unavailable", /./, 403);
+  await raises(store.read("a", { maxBytes: 10 }), "unavailable", "AccessDenied", 403);
+  await raises(store.delete("a"), "unavailable", "AccessDenied", 403);
 });
 
 test("status 416 is an empty object", async (t) => {
@@ -157,7 +163,7 @@ test("a reply with no usable size is unavailable", async (t) => {
     const store = await storeFor(t, (_request, response) => {
       response.writeHead(206, { "content-length": 10, ...headers }).end("abcdefghij");
     });
-    await raises(store.read("a", { maxBytes: 10 }), "unavailable", null);
+    await raises(store.read("a", { maxBytes: 10 }), "unavailable", null, 206);
   }
 });
 
@@ -173,7 +179,7 @@ test("a complete body that is too short is unavailable", async (t) => {
   const store = await storeFor(t, (_request, response) => {
     response.writeHead(206, { "content-length": 5, "content-range": "bytes 0-4/20" }).end("abcde");
   });
-  await raises(store.read("a", { maxBytes: 10 }), "unavailable", null);
+  await raises(store.read("a", { maxBytes: 10 }), "unavailable", null, 206);
 });
 
 test("a timeout is unavailable", { timeout: 10_000 }, async (t) => {

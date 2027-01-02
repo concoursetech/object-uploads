@@ -86,6 +86,9 @@ test("an UploadError never holds what the store raised", async () => {
     [Object.assign(new Error("secret-bucket"), { name: "AccessDenied" }), "AccessDenied"],
     [new TypeError("secret-bucket"), "TypeError"],
     [Object.assign(new Error("secret-bucket"), { name: "secret-bucket" }), null],
+    [Object.assign(new Error("secret-bucket"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
+    [Object.assign(new Error("secret-bucket"), { code: "secret-bucket" }), null],
+    [Object.assign(new Error("secret-bucket"), { name: "TimeoutError", code: "ETIMEDOUT" }), "TimeoutError"],
     ["secret-bucket", null],
     [undefined, null],
   ];
@@ -109,6 +112,59 @@ test("an UploadError keeps a reason only if it is a name and the code is unavail
   assert.equal(new UploadError("unavailable", { reason: "SlowDown" }).reason, "SlowDown");
   assert.equal(new UploadError("unavailable", { reason: "my bucket" }).reason, null);
   assert.equal(new UploadError("not_found", { reason: "SlowDown" }).reason, null);
+});
+
+test("an UploadError keeps a status and a stored size only if they are whole numbers that fit its code", () => {
+  for (const storageStatus of [100, 403, 599]) {
+    assert.equal(new UploadError("unavailable", { storageStatus }).storageStatus, storageStatus);
+  }
+  for (const storageStatus of [99, 600, 403.5, NaN, "403", null, undefined] as any[]) {
+    assert.equal(new UploadError("unavailable", { storageStatus }).storageStatus, null);
+  }
+  assert.equal(new UploadError("not_found", { storageStatus: 403 }).storageStatus, null);
+  for (const code of ["size_mismatch", "too_large"] as const) {
+    for (const storedBytes of [0, 20]) assert.equal(new UploadError(code, { storedBytes }).storedBytes, storedBytes);
+    for (const storedBytes of [-1, 1.5, NaN, "20", null, undefined] as any[]) {
+      assert.equal(new UploadError(code, { storedBytes }).storedBytes, null);
+    }
+  }
+  assert.equal(new UploadError("type_mismatch", { storedBytes: 20 }).storedBytes, null);
+  const plain = new UploadError("unavailable");
+  assert.deepEqual([plain.storageStatus, plain.storedBytes], [null, null]);
+});
+
+test("an UploadError has no field that Express, Koa or Fastify answers the client with", () => {
+  const error = new UploadError("unavailable", { storageStatus: 403 });
+  for (const name of ["status", "statusCode"]) assert(!(name in error), name);
+});
+
+test("the status of a store's error is kept, and that of an abort is not", async () => {
+  const failed = Object.assign(new Error("secret-bucket"), { name: "SlowDown", $metadata: { httpStatusCode: 503 } });
+  const raise = (error: Error) => async () => {
+    throw error;
+  };
+  const caught = (remove: ObjectStore["delete"]) =>
+    createUploads({ ...options, store: { ...memoryStore(), delete: remove } }).delete("uploads/a").then(
+      () => assert.fail(),
+      (error: UploadError) => [error.code, error.reason, error.storageStatus, error.storedBytes],
+    );
+  assert.deepEqual(await caught(raise(failed)), ["unavailable", "SlowDown", 503, null]);
+  const refused = new UploadError("unavailable", { storageStatus: 500 });
+  assert.deepEqual(await caught(raise(refused)), ["unavailable", null, 500, null]);
+  assert.deepEqual(await caught(raise(new UploadError("too_large", { storedBytes: 7 }))), ["too_large", null, null, 7]);
+  const read = createUploads({ ...options, store: memoryStore() }).read;
+  await assert.rejects(
+    read({ key: "uploads/a" }, { signal: AbortSignal.abort(failed) }),
+    (error) => code("unavailable")(error) && (error as UploadError).storageStatus === null,
+  );
+});
+
+test("an empty file is refused with its size", async () => {
+  const empty = async () => ({ type: "text/plain", bytes: 0, data: new Uint8Array() });
+  const uploads = createUploads({ ...options, store: { ...memoryStore(), head: empty, read: empty } });
+  const isEmpty = (error: unknown) => code("size_mismatch")(error) && (error as UploadError).storedBytes === 0;
+  await assert.rejects(uploads.check({ key: "uploads/a", type: "text/plain", bytes: 1 }), isEmpty);
+  await assert.rejects(uploads.read({ key: "uploads/a" }), isEmpty);
 });
 
 test("a store that returns more or less data than it should is unavailable", async () => {

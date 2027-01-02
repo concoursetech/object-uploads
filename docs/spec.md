@@ -46,7 +46,10 @@ interface Uploads {
 
 class UploadError extends Error {
   readonly code: UploadErrorCode; readonly reason: string | null;
-  constructor(code: UploadErrorCode, details?: { reason?: unknown; maxBytes?: number; types?: readonly string[] }); // for people who write a store
+  readonly storageStatus: number | null; readonly storedBytes: number | null;
+  constructor(code: UploadErrorCode, details?: {                     // for people who write a store
+    reason?: unknown; storageStatus?: number; maxBytes?: number; storedBytes?: number; types?: readonly string[];
+  });
 }
 function contentDisposition(filename?: string): string;              // for people who write a store
 
@@ -84,7 +87,10 @@ class Uploads:
 class UploadError(Exception):
     code: str
     reason: str | None
-    def __init__(self, code: str, *, reason: str | None = None, max_bytes: int | None = None, types: Sequence[str] | None = None) -> None: ...
+    storage_status: int | None
+    stored_bytes: int | None
+    def __init__(self, code: str, *, reason: str | None = None, storage_status: int | None = None, max_bytes: int | None = None,
+                 stored_bytes: int | None = None, types: Sequence[str] | None = None) -> None: ...
 def content_disposition(filename: str | None = None) -> str: ...
 def s3_store(*, client: S3Client, bucket: str) -> ObjectStore: ...                           # object_uploads.s3
 def memory_store(*, now: Callable[[], float] = time.time) -> MemoryStore: ...                # object_uploads.memory; now in s; its send returns a SendResponse
@@ -146,7 +152,14 @@ Every error is an `UploadError`. Its message is fixed text for its code and may 
 | `type_mismatch` | the stored type or the content is not the expected type | 400 |
 | `unavailable` | storage failed, timed out, refused access, was cancelled by `signal` or sent the wrong number of bytes, or there are no credentials to sign with | 503 |
 
-Anything a store raises that is not an `UploadError` becomes `unavailable`. The original error can name the bucket, so it is not attached: no `cause`, `__cause__` or `__context__`. `reason` keeps the service's error code, or else the error's class name, if it matches `^[A-Za-z0-9_.]{1,64}$`. It is for logs, and is null for other codes, also when a store sets it.
+Anything a store raises that is not an `UploadError` becomes `unavailable`. The original error can name the bucket, so it is not attached: no `cause`, `__cause__` or `__context__`. `reason` keeps the service's error code, or else the error's class name, if it matches `^[A-Za-z0-9_.]{1,64}$`. In TypeScript a plain `Error` with a `code`, which is how Node.js reports a network failure, gives that code, such as `ECONNREFUSED`. `reason` is for logs, and is null for other codes, also when a store sets it.
+
+Two more fields say what happened. They are null for every other code and for a value that is not a whole number in range:
+
+- `storageStatus`, with `unavailable`: the HTTP status of the storage service's reply, 100 to 599. Null if there was no reply, or if it was cut off. A reply to HEAD has no error code, so `reason` says little there and `storageStatus` is the field to log. It is not the status to answer your client with, and it is not named `status` because Express, Koa and Fastify would do that.
+- `storedBytes`, with `size_mismatch` and `too_large`: the size of the stored file that was refused. Null if the size in the request was refused, as no file was looked at.
+
+For a store you write, `storageStatus` is taken from an error that has it where the AWS SDK (`$metadata.httpStatusCode`) or boto3 (`response["ResponseMetadata"]["HTTPStatusCode"]`) puts it.
 
 ## What the links do not do
 

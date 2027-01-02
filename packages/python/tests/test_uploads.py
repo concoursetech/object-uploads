@@ -96,8 +96,13 @@ def test_filename_limits(filename: Any, ok: bool) -> None:
 def test_an_empty_file_is_a_size_mismatch() -> None:
     store = memory_store()
     put(store, "uploads/a", b"")
-    assert code(make(store).read, "uploads/a") == "size_mismatch"
-    assert code(make(store).check, "uploads/a", type="text/plain", bytes=1) == "size_mismatch"
+    uploads = make(store)
+    with pytest.raises(UploadError) as read:
+        uploads.read("uploads/a")
+    with pytest.raises(UploadError) as check:
+        uploads.check("uploads/a", type="text/plain", bytes=1)
+    for caught in (read, check):
+        assert (caught.value.code, caught.value.stored_bytes) == ("size_mismatch", 0)
 
 
 def test_size_is_checked_before_type() -> None:
@@ -231,6 +236,64 @@ def test_an_upload_error_keeps_a_reason_only_if_it_is_a_name_and_the_code_is_una
     assert (caught.value.code, caught.value.reason) == (error_code, kept)
 
 
+@pytest.mark.parametrize(
+    ("error_code", "status", "kept"),
+    [
+        ("unavailable", 100, 100),
+        ("unavailable", 599, 599),
+        ("unavailable", 99, None),
+        ("unavailable", 600, None),
+        ("unavailable", 403.0, None),
+        ("unavailable", "403", None),
+        ("unavailable", True, None),
+        ("not_found", 403, None),
+    ],
+)
+def test_an_upload_error_keeps_a_status_only_if_it_is_one_and_the_code_is_unavailable(
+    error_code: UploadErrorCode, status: Any, kept: int | None
+) -> None:
+    assert UploadError(error_code, storage_status=status).storage_status == kept
+
+
+@pytest.mark.parametrize(
+    ("error_code", "stored_bytes", "kept"),
+    [
+        ("size_mismatch", 0, 0),
+        ("too_large", 20, 20),
+        ("too_large", -1, None),
+        ("too_large", 1.5, None),
+        ("too_large", "20", None),
+        ("size_mismatch", True, None),
+        ("type_mismatch", 20, None),
+    ],
+)
+def test_an_upload_error_keeps_a_stored_size_only_if_it_is_one_and_fits_the_code(
+    error_code: UploadErrorCode, stored_bytes: Any, kept: int | None
+) -> None:
+    assert UploadError(error_code, stored_bytes=stored_bytes).stored_bytes == kept
+
+
+@pytest.mark.parametrize(
+    ("response", "status"),
+    [
+        ({"ResponseMetadata": {"HTTPStatusCode": 503}}, 503),
+        ({"ResponseMetadata": {"HTTPStatusCode": "503"}}, None),
+        ({"ResponseMetadata": None}, None),
+        ("503", None),
+    ],
+)
+def test_the_status_of_a_store_error_is_kept(response: object, status: int | None) -> None:
+    class Failing(MemoryStore):
+        def delete(self, key: str) -> None:
+            error = Exception("bucket-name")
+            error.response = response  # type: ignore[attr-defined]
+            raise error
+
+    with pytest.raises(UploadError) as caught:
+        make(Failing(now=lambda: 0)).delete("uploads/a")
+    assert (caught.value.code, caught.value.storage_status) == ("unavailable", status)
+
+
 def test_an_interrupt_is_not_a_store_error() -> None:
     class Interrupted(MemoryStore):
         def delete(self, key: str) -> None:
@@ -252,6 +315,10 @@ def test_errors_survive_pickle() -> None:
     error = pickle.loads(pickle.dumps(UploadError("too_large", max_bytes=5)))
     assert (error.code, error.reason) == ("too_large", None)
     assert str(error) == str(UploadError("too_large", max_bytes=5))
+    error = pickle.loads(pickle.dumps(UploadError("too_large", stored_bytes=7)))
+    assert (error.stored_bytes, error.storage_status) == (7, None)
+    error = pickle.loads(pickle.dumps(UploadError("unavailable", reason="SlowDown", storage_status=503)))
+    assert (error.stored_bytes, error.storage_status, error.reason) == (None, 503, "SlowDown")
 
 
 @pytest.mark.parametrize("error_code", UploadErrorCode.__value__.__args__)
