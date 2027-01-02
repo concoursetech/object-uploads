@@ -79,6 +79,22 @@ Python has no equivalent, because boto3 cannot cancel a call. Set timeouts on th
 
 Every error is an `UploadError` with a `code`. With `unavailable`, `reason` and `storageStatus` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `storedBytes` is the size of the stored file that was refused. The spec lists the [codes and the usual HTTP answers](docs/spec.md#errors).
 
+### Logs
+
+The original error from storage can name the bucket and the key, so an `UploadError` does not carry it. The S3 store sends it to your log instead, as a warning, each time storage fails:
+
+```ts
+const store = s3Store({ client, bucket: "my-bucket", logger: console }); // or pino, or Fastify's app.log
+```
+
+```python
+import logging
+
+logging.basicConfig()  # the S3 store uses Python's own logging, under the name "object_uploads"
+```
+
+A missing file is not a failure, and is not logged. The package leaves out the fields that can hold a signature or a session token. The message itself is as the storage client or your credential provider wrote it, so treat the log as private. In TypeScript nothing is logged without a `logger`. In Python, turn it off with `logging.getLogger("object_uploads").setLevel(logging.ERROR)`.
+
 ## What the link enforces
 
 An upload link stores one file at one new key. Storage refuses the upload if:

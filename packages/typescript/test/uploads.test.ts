@@ -87,6 +87,7 @@ test("an UploadError never holds what the store raised", async () => {
     [new TypeError("secret-bucket"), "TypeError"],
     [Object.assign(new Error("secret-bucket"), { name: "secret-bucket" }), null],
     [Object.assign(new Error("secret-bucket"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
+    [Object.assign(new AggregateError([], "secret-bucket"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
     [Object.assign(new Error("secret-bucket"), { code: "secret-bucket" }), null],
     [Object.assign(new Error("secret-bucket"), { name: "TimeoutError", code: "ETIMEDOUT" }), "TimeoutError"],
     ["secret-bucket", null],

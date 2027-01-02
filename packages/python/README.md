@@ -36,6 +36,8 @@ file = uploads.read(link.key, type="image/png", bytes=48_213)
 
 Every error is an `UploadError` with a `code`. With `unavailable`, `reason` and `storage_status` have the error code and HTTP status of the storage service, for logs. With `size_mismatch` and `too_large`, `stored_bytes` is the size of the stored file that was refused.
 
+An `UploadError` does not carry the original error, which can name the bucket. The S3 store logs its type and message as a warning, with Python's `logging` under the name `object_uploads`. The message is as the client wrote it, so treat the log as private. Your app shows it once logging is set up, for example with `logging.basicConfig()`. To turn it off, use `logging.getLogger("object_uploads").setLevel(logging.ERROR)`.
+
 A content check compares the first bytes with the type. It is not proof that a file is valid or safe.
 
 The storage service must act on `If-None-Match: *`. On one that ignores it, anyone with the link can replace the file until the link expires. A link is a password until then, so do not log it.
