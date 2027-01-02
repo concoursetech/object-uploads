@@ -256,6 +256,7 @@ def test_a_reply_with_no_length_is_unavailable_and_not_logged(
     def reply(handler: Handler) -> None:
         handler.close_connection = True
         handler.send_response(200)
+        handler.send_header("Connection", "close")  # or the client can send the next request on this connection
         handler.end_headers()
 
     server.reply = reply
